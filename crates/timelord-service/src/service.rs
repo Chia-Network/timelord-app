@@ -393,6 +393,8 @@ pub(crate) async fn serve(
 ) -> Result<()> {
     tokio::pin!(signal);
     let requested_config = config.clone();
+    #[cfg(test)]
+    let status_listen = config.service.status_listen;
     let service_started_unix = unix_now();
     let process =
         operational::State::new(observability::Metrics::new(config.node().network.clone())?);
@@ -527,6 +529,8 @@ pub(crate) async fn serve(
             }
             result=async{inventory_task.as_mut().expect("inventory").await}, if inventory_task.is_some()=>{
                 inventory_task.take();
+                #[cfg(test)]
+                hooks::record_inventory_cycle(status_listen);
                 result.context("USB reconciliation task failed")?
             }
             result=async{prepare_task.as_mut().expect("prepare").await}, if prepare_task.is_some()=>{
@@ -545,6 +549,8 @@ pub(crate) async fn serve(
                             prepare_retry_at = Some(
                                 tokio::time::Instant::now() + DISCOVERY_PREPARE_RETRY,
                             );
+                            #[cfg(test)]
+                            hooks::record_prepare_retry(status_listen);
                         } else {
                             prepare_retry_at = None;
                             if inventory_task.is_none() {
@@ -561,6 +567,8 @@ pub(crate) async fn serve(
                         prepare_retry_at = Some(
                             tokio::time::Instant::now() + DISCOVERY_PREPARE_RETRY,
                         );
+                        #[cfg(test)]
+                        hooks::record_prepare_retry(status_listen);
                     }
                 }
                 continue;
@@ -729,6 +737,9 @@ pub(crate) async fn shutdown_signal() {
 pub(crate) async fn shutdown_signal_from(mut term: tokio::signal::unix::Signal) {
     tokio::select! {_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}
 }
+
+#[cfg(test)]
+mod hooks;
 
 #[cfg(test)]
 mod inventory_tests;

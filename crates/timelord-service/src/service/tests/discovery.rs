@@ -1,34 +1,18 @@
 use super::*;
 
-/// Fetch status on a blocking thread with a wall-clock timeout. Production
-/// `fetch_status` bounds its request with a virtual `tokio::time::timeout`,
-/// which a paused clock can burn before the real status socket responds.
-fn fetch_status_wall_clock(address: std::net::SocketAddr) -> Option<serde_json::Value> {
-    use std::io::{Read, Write};
-
-    let timeout = Duration::from_secs(3);
-    let mut socket = std::net::TcpStream::connect_timeout(&address, timeout).ok()?;
-    socket.set_read_timeout(Some(timeout)).ok()?;
-    socket.set_write_timeout(Some(timeout)).ok()?;
-    socket
-        .write_all(b"GET /v1/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        .ok()?;
-    let mut response = String::new();
-    socket
-        .take(16 * 1024 * 1024)
-        .read_to_string(&mut response)
-        .ok()?;
-    let (header, body) = response.split_once("\r\n\r\n")?;
-    if !header.starts_with("HTTP/1.1 200") {
-        return None;
-    }
-    serde_json::from_str(body).ok()
-}
-
+/// Run production `fetch_status` on an unpaused runtime so its 3 s timeout is
+/// wall clock: the outer test runtime is paused, and a paused timeout would
+/// expire before the real status socket responds.
 async fn status_boards(address: std::net::SocketAddr) -> Option<Vec<serde_json::Value>> {
-    let status = tokio::task::spawn_blocking(move || fetch_status_wall_clock(address))
-        .await
-        .ok()??;
+    let status = tokio::task::spawn_blocking(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        runtime.block_on(fetch_status(address)).ok()
+    })
+    .await
+    .ok()??;
     Some(status["boards"].as_array()?.clone())
 }
 
@@ -78,6 +62,7 @@ async fn wait_for_board_location(
     id: &str,
     location: u32,
     budget: Duration,
+    cycles: &mut hooks::Counter,
 ) -> Vec<serde_json::Value> {
     let deadline = std::time::Instant::now() + budget;
     loop {
@@ -92,14 +77,16 @@ async fn wait_for_board_location(
             std::time::Instant::now() < deadline,
             "{id} never moved to device location {location}"
         );
-        // The serve loop starts a new inventory only on its 5 s poll, so fire
-        // one interval, then give the real inventory work (which contends for
-        // the process-global INITIALIZATION lock) a wall-clock slice to finish.
+        // The serve loop starts a new inventory only on its 5 s poll. Fire one
+        // interval, then wait for that real inventory work (which contends for
+        // the process-global INITIALIZATION lock) to finish before firing the
+        // next tick; a skipped tick would otherwise be invisible.
+        let completed = cycles.count();
         tokio::time::advance(Duration::from_secs(5)).await;
-        let slice = std::time::Instant::now() + Duration::from_millis(100);
-        while std::time::Instant::now() < slice {
-            yield_reactor().await;
-        }
+        assert!(
+            cycles.wait_for_at_least(completed + 1, deadline).await,
+            "{id} never moved to device location {location}"
+        );
     }
 }
 
@@ -136,6 +123,7 @@ async fn continuous_discovery_restores_a_configured_board_missing_from_inventory
         ));
     }
     crate::inventory::fixture::set(binary.clone(), discovered_devices(3));
+    let mut cycles = hooks::arm_inventory_cycle(status);
     let (signal, shutdown) = tokio::sync::oneshot::channel::<()>();
     let mut task = tokio::spawn(serve(
         config,
@@ -170,7 +158,8 @@ async fn continuous_discovery_restores_a_configured_board_missing_from_inventory
             },
         ],
     );
-    let boards = wait_for_board_location(status, "b2", 4, Duration::from_secs(12)).await;
+    let boards =
+        wait_for_board_location(status, "b2", 4, Duration::from_secs(12), &mut cycles).await;
     let ids = board_ids(&boards);
     assert_eq!(
         ids.len(),
