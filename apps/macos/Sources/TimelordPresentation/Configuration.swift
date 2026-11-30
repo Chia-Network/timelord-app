@@ -306,8 +306,12 @@ public enum BoardTopology {
         default: return [1,1,1]
         }
     }
+    public static func matches(_ board:ConfiguredBoard,_ device:DiscoveredDevice)->Bool {
+        if let serial=board.serial { return serial==device.serial }
+        return board.deviceLocation==device.location
+    }
     public static func matching(_ device:DiscoveredDevice,in boards:[ConfiguredBoard])->ConfiguredBoard? {
-        boards.first { board in if let serial=board.serial { return serial==device.serial };return board.deviceLocation==device.location }
+        boards.first { matches($0, device) }
     }
 }
 
@@ -388,16 +392,12 @@ public enum BoardDiscovery {
         // Keep every configured board that matches a device, wherever it appears
         // in the list. Only boards added for newly discovered devices stop at three.
         var selected=hardware.boards.compactMap { board -> ConfiguredBoard? in
-            guard let device=devices.first(where:{ device in
-                if let serial=board.serial { return serial==device.serial }
-                return board.deviceLocation==device.location
-            }) else { return nil }
+            guard let device=devices.first(where:{ BoardTopology.matches(board, $0) }) else { return nil }
             var updated=board
             updated.deviceLocation=device.location
             if let serial=device.serial { updated.serial=serial }
             return updated
         }
-        let liveIDs=Set(selected.map(\.id))
         for device in devices {
             if selected.contains(where:{$0.deviceLocation==device.location}) { continue }
             if selected.count==3 { break }
@@ -407,7 +407,7 @@ public enum BoardDiscovery {
                 return serial==device.serial
             })
             if var board=match {
-                if liveIDs.contains(board.id) || selected.contains {$0.id==board.id} {
+                if selected.contains {$0.id==board.id} {
                     board.id=freeServiceBoardID(location:device.location,usedIDs:usedIDs)
                 }
                 board.deviceLocation=device.location;board.serial=device.serial ?? board.serial

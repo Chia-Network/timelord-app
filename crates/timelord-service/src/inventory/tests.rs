@@ -626,8 +626,16 @@ fn shared_board_identity_vectors_match_the_service_plan() {
     ))
     .unwrap();
     assert!(
-        vectors.vectors.len() >= 13,
+        !vectors.vectors.is_empty(),
         "shared board identity vectors are missing"
+    );
+    assert!(
+        vectors
+            .vectors
+            .iter()
+            .any(|vector| vector.name
+                == "a configured board past the first three devices is still kept"),
+        "the regression vector keeping a configured board past the first three devices is missing"
     );
     for vector in vectors.vectors {
         let mut config = Config::default();

@@ -86,7 +86,10 @@ final class BoardIdentityTests: XCTestCase {
 
     func testSharedBoardIdentityVectorsMatchReconcile() throws {
         let vectors = try vectors()
-        XCTAssertGreaterThanOrEqual(vectors.count, 13, "shared board identity vectors are missing")
+        XCTAssertFalse(vectors.isEmpty, "shared board identity vectors are missing")
+        XCTAssertTrue(
+            vectors.contains { $0.name == "a configured board past the first three devices is still kept" },
+            "the regression vector keeping a configured board past the first three devices is missing")
         for vector in vectors {
             var hardware = HardwareConfiguration()
             hardware.boards = vector.boards.enumerated().map { configured($0.element, index: $0.offset) }
