@@ -686,9 +686,20 @@ exit 1
         1,
         "a failed prepare must not re-probe during backoff"
     );
-    // The next poll is past retry_at. Wait on the wall clock so the retry
-    // child's 3 s virtual probe timeout is a 3 s wall budget.
+    // The next poll is past retry_at. The retry inventory poll is real work
+    // (process-global hardware initialization and possibly a real child), so
+    // wait for that poll to join before waiting on the probe file.
+    let after = cycles.count();
     tokio::time::advance(Duration::from_secs(5)).await;
+    assert!(
+        cycles
+            .wait_for_at_least(
+                after + 1,
+                std::time::Instant::now() + Duration::from_secs(10)
+            )
+            .await,
+        "the inventory poll after retry_at should run"
+    );
     assert_eq!(
         wait_for_probe_lines(&probes, 2, &mut task, Duration::from_secs(10)).await,
         2,
