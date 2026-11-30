@@ -278,7 +278,10 @@ mod driver_path_tests;
 /// Same ASIC, even when a stale location-based identifier was later reused by
 /// a different board at that port. Serial wins; identical IDs only count when
 /// serials do not disagree.
-fn same_physical_board(a: &timelord_core::BoardConfig, b: &timelord_core::BoardConfig) -> bool {
+pub(crate) fn same_physical_board(
+    a: &timelord_core::BoardConfig,
+    b: &timelord_core::BoardConfig,
+) -> bool {
     if let Some(serial) = &a.serial
         && b.serial.as_ref() == Some(serial)
     {

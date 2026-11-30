@@ -61,7 +61,16 @@ pub(super) async fn retire_stale_groups(
 pub(crate) fn known_configuration(mut config: Config) -> Config {
     let reserved = config.service.reserved_ports();
     for board in config.hardware.remembered_boards.clone() {
+        let live = &config.hardware.boards;
+        let location_held = board
+            .device_location
+            .is_some_and(|location| live.iter().any(|b| b.device_location == Some(location)));
+        let same_board = live
+            .iter()
+            .any(|b| crate::inventory::same_physical_board(&board, b));
         if config.hardware.boards.len() < 3
+            && !location_held
+            && !same_board
             && !config.hardware.boards.iter().any(|b| b.id == board.id)
             && !reserved.contains(&board.client_port)
             && !config

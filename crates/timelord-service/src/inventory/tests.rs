@@ -107,6 +107,43 @@ fn known_configuration_restores_a_missing_configured_board_after_connected_plan(
 }
 
 #[test]
+fn plan_topology_keeps_a_location_claim_loser_remembered_beside_the_serial_winner() {
+    let loser: timelord_core::BoardConfig = toml::from_str(
+        "id='loser'\nname='Loser'\ndevice_location=1\nclient_port=18110\nprofile='automatic'",
+    )
+    .unwrap();
+    let winner: timelord_core::BoardConfig = toml::from_str(
+        "id='winner'\nname='Winner'\nserial='serial-1'\ndevice_location=2\nclient_port=18111\nprofile='automatic'",
+    )
+    .unwrap();
+    let mut config = Config::default();
+    config.hardware.boards = vec![loser, winner];
+    let topology = plan_topology(
+        config,
+        vec![Device {
+            name: "Chia VDF A".into(),
+            location: 1,
+            serial: Some("serial-1".into()),
+        }],
+    )
+    .unwrap();
+    let live: Vec<_> = topology
+        .boards
+        .iter()
+        .filter(|board| board.device_location == Some(1))
+        .collect();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].id, "winner");
+    assert!(topology.boards.iter().all(|board| board.id != "loser"));
+    assert!(
+        topology
+            .remembered_boards
+            .iter()
+            .any(|board| board.id == "loser")
+    );
+}
+
+#[test]
 fn automatic_topology_survives_three_one_zero_two_three_and_remembers_settings() {
     let original = configured();
     let mut config = original.clone();
