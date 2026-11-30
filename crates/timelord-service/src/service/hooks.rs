@@ -6,6 +6,7 @@ use tokio::sync::watch;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Kind {
     PrepareRetry,
+    PrepareSpawn,
     InventoryCycle,
 }
 

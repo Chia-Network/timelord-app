@@ -641,6 +641,7 @@ exit 1
     config.service.status_listen = status;
     config.hardware.client_binary = Some(binary);
     let mut retries = hooks::arm(status, hooks::Kind::PrepareRetry);
+    let mut spawns = hooks::arm(status, hooks::Kind::PrepareSpawn);
     let mut cycles = hooks::arm(status, hooks::Kind::InventoryCycle);
     let (signal, shutdown) = tokio::sync::oneshot::channel::<()>();
     let mut task = tokio::spawn(serve(
@@ -668,8 +669,10 @@ exit 1
             .await,
         "the failed prepare should arm a retry within the 10 s wall budget"
     );
-    // One inventory poll fires inside the backoff and must not re-probe. No
-    // child is in flight here, so jumping virtual time cannot cut a probe short.
+    // One inventory poll fires inside the backoff and must not re-probe. The
+    // cycle hook fires after apply/gate and any prepare spawn, so a spawn
+    // count of 1 proves the gate held. No child is in flight here, so jumping
+    // virtual time cannot cut a probe short.
     let completed = cycles.count();
     tokio::time::advance(DISCOVERY_PREPARE_RETRY - Duration::from_secs(1)).await;
     assert!(
@@ -682,23 +685,25 @@ exit 1
         "the inventory poll before retry_at should run"
     );
     assert_eq!(
+        spawns.count(),
+        1,
+        "a failed prepare must not spawn again during backoff"
+    );
+    assert_eq!(
         probe_lines(&probes),
         1,
         "a failed prepare must not re-probe during backoff"
     );
     // The next poll is past retry_at. The retry inventory poll is real work
     // (process-global hardware initialization and possibly a real child), so
-    // wait for that poll to join before waiting on the probe file.
-    let after = cycles.count();
+    // wait for a second prepare spawn to be recorded, which happens only after
+    // the cycle is applied and the backoff gate has opened.
     tokio::time::advance(Duration::from_secs(5)).await;
     assert!(
-        cycles
-            .wait_for_at_least(
-                after + 1,
-                std::time::Instant::now() + Duration::from_secs(10)
-            )
+        spawns
+            .wait_for_at_least(2, std::time::Instant::now() + Duration::from_secs(10))
             .await,
-        "the inventory poll after retry_at should run"
+        "the inventory poll after retry_at should spawn a second prepare"
     );
     assert_eq!(
         wait_for_probe_lines(&probes, 2, &mut task, Duration::from_secs(10)).await,

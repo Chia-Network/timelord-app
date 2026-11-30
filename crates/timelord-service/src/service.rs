@@ -529,8 +529,6 @@ pub(crate) async fn serve(
             }
             result=async{inventory_task.as_mut().expect("inventory").await}, if inventory_task.is_some()=>{
                 inventory_task.take();
-                #[cfg(test)]
-                hooks::record(status_listen, hooks::Kind::InventoryCycle);
                 result.context("USB reconciliation task failed")?
             }
             result=async{prepare_task.as_mut().expect("prepare").await}, if prepare_task.is_some()=>{
@@ -579,18 +577,22 @@ pub(crate) async fn serve(
             }
         };
         // Inventory failures are never interpreted as unplugged boards.
-        if let Ok(topology) = candidate
-            && let Some(prepare_config) = run.apply_inventory(topology, &current)?
-        {
-            let idle = prepare_task.is_none();
-            let ready =
-                prepare_retry_at.is_none_or(|deadline| tokio::time::Instant::now() >= deadline);
-            if idle && ready {
-                prepare_task = Some(spawn_discovery_prepare(
-                    prepare_config,
-                    run.shared.native.clone(),
-                ));
+        if let Ok(topology) = candidate {
+            if let Some(prepare_config) = run.apply_inventory(topology, &current)? {
+                let idle = prepare_task.is_none();
+                let ready =
+                    prepare_retry_at.is_none_or(|deadline| tokio::time::Instant::now() >= deadline);
+                if idle && ready {
+                    prepare_task = Some(spawn_discovery_prepare(
+                        prepare_config,
+                        run.shared.native.clone(),
+                    ));
+                    #[cfg(test)]
+                    hooks::record(status_listen, hooks::Kind::PrepareSpawn);
+                }
             }
+            #[cfg(test)]
+            hooks::record(status_listen, hooks::Kind::InventoryCycle);
         }
     };
     process.stop();
