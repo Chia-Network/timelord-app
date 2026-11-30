@@ -362,8 +362,7 @@ pub(crate) fn connected_plan(mut config: Config, devices: Vec<Device>) -> Result
         {
             continue;
         }
-        // The macOS app selects only from the first three devices; here every
-        // matched configured board is kept and only new boards stop at three.
+        // Keep every matched configured board; only new boards stop at three.
         if config.hardware.boards.len() == 3 {
             break;
         }

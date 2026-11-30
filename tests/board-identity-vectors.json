@@ -197,6 +197,27 @@
       "expected_remembered_boards": [
         {"id": "usb-4", "serial": "serial-1", "device_location": 4}
       ]
+    },
+    {
+      "name": "a configured board past the first three devices is still kept",
+      "boards": [
+        {"id": "usb-1", "name": "ASIC 1", "client_port": 18110, "device_location": 1, "serial": "serial-0"},
+        {"id": "usb-2", "name": "ASIC 2", "client_port": 18111, "device_location": 2, "serial": "serial-1"},
+        {"id": "usb-3", "name": "ASIC 3", "client_port": 18112, "device_location": 3, "serial": "serial-2"}
+      ],
+      "remembered_boards": [],
+      "devices": [
+        {"name": "ASIC", "location": 10, "serial": "serial-3"},
+        {"name": "ASIC", "location": 1, "serial": "serial-0"},
+        {"name": "ASIC", "location": 2, "serial": "serial-1"},
+        {"name": "ASIC", "location": 4, "serial": "serial-2"}
+      ],
+      "expected_boards": [
+        {"id": "usb-1", "serial": "serial-0", "device_location": 1},
+        {"id": "usb-2", "serial": "serial-1", "device_location": 2},
+        {"id": "usb-3", "serial": "serial-2", "device_location": 4}
+      ],
+      "expected_remembered_boards": []
     }
   ]
 }
