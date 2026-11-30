@@ -543,6 +543,7 @@ fn a_replacement_at_the_old_location_never_overwrites_the_remembered_board() {
 
 #[derive(serde::Deserialize)]
 struct IdentityVectors {
+    names: Vec<String>,
     vectors: Vec<IdentityVector>,
 }
 #[derive(serde::Deserialize)]
@@ -625,17 +626,17 @@ fn shared_board_identity_vectors_match_the_service_plan() {
         "../../../../tests/board-identity-vectors.json"
     ))
     .unwrap();
-    assert!(
-        !vectors.vectors.is_empty(),
-        "shared board identity vectors are missing"
-    );
-    assert!(
-        vectors
-            .vectors
-            .iter()
-            .any(|vector| vector.name
-                == "a configured board past the first three devices is still kept"),
-        "the regression vector keeping a configured board past the first three devices is missing"
+    let mut actual_names: Vec<_> = vectors
+        .vectors
+        .iter()
+        .map(|vector| vector.name.as_str())
+        .collect();
+    actual_names.sort_unstable();
+    let mut expected_names: Vec<_> = vectors.names.iter().map(String::as_str).collect();
+    expected_names.sort_unstable();
+    assert_eq!(
+        actual_names, expected_names,
+        "shared board identity vector names do not match the declared coverage list"
     );
     for vector in vectors.vectors {
         let mut config = Config::default();

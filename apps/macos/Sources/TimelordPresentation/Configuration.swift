@@ -391,8 +391,23 @@ public enum BoardDiscovery {
         var usedIDs=Set(candidates.map(\.id))
         // Keep every configured board that matches a device, wherever it appears
         // in the list. Only boards added for newly discovered devices stop at three.
-        var selected=hardware.boards.compactMap { board -> ConfiguredBoard? in
-            guard let device=devices.first(where:{ BoardTopology.matches(board, $0) }) else { return nil }
+        // Each device is claimed by at most one configured board: a serial match
+        // wins over a location-only match, and the losing board stays remembered.
+        var claimedDevices=Set<Int>()
+        var matchedDevices=[Int:Int]()
+        for serialMatch in [true,false] {
+            for (boardIndex,board) in hardware.boards.enumerated() {
+                guard (board.serial != nil)==serialMatch else { continue }
+                guard let deviceIndex=devices.indices.first(where:{ index in
+                    !claimedDevices.contains(index) && BoardTopology.matches(board,devices[index])
+                }) else { continue }
+                claimedDevices.insert(deviceIndex)
+                matchedDevices[boardIndex]=deviceIndex
+            }
+        }
+        var selected=hardware.boards.enumerated().compactMap { boardIndex,board -> ConfiguredBoard? in
+            guard let deviceIndex=matchedDevices[boardIndex] else { return nil }
+            let device=devices[deviceIndex]
             var updated=board
             updated.deviceLocation=device.location
             if let serial=device.serial { updated.serial=serial }

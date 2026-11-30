@@ -329,22 +329,49 @@ pub(crate) fn connected_plan(mut config: Config, devices: Vec<Device>) -> Result
     }
     // A serial-pinned mapping remains fixed even if a board is absent. Its owner
     // retries discovery while the healthy boards keep their existing chains.
+    // Each device is claimed by at most one configured board: a serial match
+    // wins over a location-only match, and the losing board stays remembered.
     let pinned = config.hardware.chain_assignments.is_some();
-    config.hardware.boards.retain_mut(|board| {
-        let found = devices.iter().find(|d| match &board.serial {
-            Some(s) => d.serial.as_ref() == Some(s),
-            None => board.device_location == Some(d.location),
-        });
-        if let Some(device) = found {
-            board.device_location = Some(device.location);
-            if device.serial.is_some() {
-                board.serial = device.serial.clone();
+    let mut claimed_devices = std::collections::BTreeSet::new();
+    let mut matched_devices = vec![None; config.hardware.boards.len()];
+    for serial_match in [true, false] {
+        for (board_index, board) in config.hardware.boards.iter().enumerate() {
+            if board.serial.is_some() != serial_match {
+                continue;
             }
-            true
-        } else {
-            pinned
+            let found = devices.iter().enumerate().find(|(device_index, device)| {
+                !claimed_devices.contains(device_index)
+                    && match &board.serial {
+                        Some(serial) => device.serial.as_ref() == Some(serial),
+                        None => board.device_location == Some(device.location),
+                    }
+            });
+            if let Some((device_index, _)) = found {
+                claimed_devices.insert(device_index);
+                matched_devices[board_index] = Some(device_index);
+            }
         }
-    });
+    }
+    config.hardware.boards = config
+        .hardware
+        .boards
+        .into_iter()
+        .enumerate()
+        .filter_map(|(board_index, mut board)| {
+            if let Some(device_index) = matched_devices[board_index] {
+                let device = &devices[device_index];
+                board.device_location = Some(device.location);
+                if device.serial.is_some() {
+                    board.serial = device.serial.clone();
+                }
+                Some(board)
+            } else if pinned {
+                Some(board)
+            } else {
+                None
+            }
+        })
+        .collect();
     // Automatically include newly plugged boards with Automatic tuning.
     let mut taken_ids: std::collections::BTreeSet<String> = config
         .hardware
