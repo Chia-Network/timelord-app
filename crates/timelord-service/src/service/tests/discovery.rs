@@ -1,11 +1,35 @@
 use super::*;
 
+/// Fetch status on a blocking thread with a wall-clock timeout. Production
+/// `fetch_status` bounds its request with a virtual `tokio::time::timeout`,
+/// which a paused clock can burn before the real status socket responds.
+fn fetch_status_wall_clock(address: std::net::SocketAddr) -> Option<serde_json::Value> {
+    use std::io::{Read, Write};
+
+    let timeout = Duration::from_secs(3);
+    let mut socket = std::net::TcpStream::connect_timeout(&address, timeout).ok()?;
+    socket.set_read_timeout(Some(timeout)).ok()?;
+    socket.set_write_timeout(Some(timeout)).ok()?;
+    socket
+        .write_all(b"GET /v1/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .ok()?;
+    let mut response = String::new();
+    socket
+        .take(16 * 1024 * 1024)
+        .read_to_string(&mut response)
+        .ok()?;
+    let (header, body) = response.split_once("\r\n\r\n")?;
+    if !header.starts_with("HTTP/1.1 200") {
+        return None;
+    }
+    serde_json::from_str(body).ok()
+}
+
 async fn status_boards(address: std::net::SocketAddr) -> Option<Vec<serde_json::Value>> {
-    Some(
-        fetch_status(address).await.ok()?["boards"]
-            .as_array()?
-            .clone(),
-    )
+    let status = tokio::task::spawn_blocking(move || fetch_status_wall_clock(address))
+        .await
+        .ok()??;
+    Some(status["boards"].as_array()?.clone())
 }
 
 fn board_ids(boards: &[serde_json::Value]) -> Vec<String> {
@@ -28,7 +52,7 @@ async fn wait_for_board_ids(
     task: &mut tokio::task::JoinHandle<Result<()>>,
     budget: Duration,
 ) -> Option<Vec<String>> {
-    let deadline = tokio::time::Instant::now() + budget;
+    let deadline = std::time::Instant::now() + budget;
     loop {
         if let Some(boards) = status_boards(address).await {
             let ids = board_ids(&boards);
@@ -40,12 +64,12 @@ async fn wait_for_board_ids(
                 return Some(ids);
             }
         }
-        if task.is_finished() || tokio::time::Instant::now() >= deadline {
+        if task.is_finished() || std::time::Instant::now() >= deadline {
             return status_boards(address)
                 .await
                 .map(|boards| board_ids(&boards));
         }
-        yield_paused(16).await;
+        yield_reactor().await;
     }
 }
 
@@ -55,7 +79,7 @@ async fn wait_for_board_location(
     location: u32,
     budget: Duration,
 ) -> Vec<serde_json::Value> {
-    let deadline = tokio::time::Instant::now() + budget;
+    let deadline = std::time::Instant::now() + budget;
     loop {
         if let Some(boards) = status_boards(address).await
             && boards
@@ -65,11 +89,17 @@ async fn wait_for_board_location(
             return boards;
         }
         assert!(
-            tokio::time::Instant::now() < deadline,
+            std::time::Instant::now() < deadline,
             "{id} never moved to device location {location}"
         );
-        tokio::time::advance(Duration::from_millis(100)).await;
-        yield_paused(16).await;
+        // The serve loop starts a new inventory only on its 5 s poll, so fire
+        // one interval, then give the real inventory work (which contends for
+        // the process-global INITIALIZATION lock) a wall-clock slice to finish.
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let slice = std::time::Instant::now() + Duration::from_millis(100);
+        while std::time::Instant::now() < slice {
+            yield_reactor().await;
+        }
     }
 }
 

@@ -536,25 +536,33 @@ fn probe_lines(path: &std::path::Path) -> usize {
         .count()
 }
 
-/// Wait for `count` probe lines under paused time. Advances virtual time in
-/// 1ms steps so the I/O driver is polled, without sleeping on the wall clock.
+/// Poll the reactor with a tiny virtual step. A wall-clock deadline, not this
+/// step, bounds waits on real work: a paused virtual budget can expire in
+/// milliseconds while the process-global `INITIALIZATION` lock or real I/O is
+/// still in flight.
+async fn yield_reactor() {
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_nanos(1)).await;
+}
+
+/// Wait for `count` probe lines on a wall-clock budget. The probe is real work
+/// (a child process), so virtual time must not be the deadline.
 async fn wait_for_probe_lines(
     path: &std::path::Path,
     count: usize,
     task: &mut tokio::task::JoinHandle<Result<()>>,
     budget: Duration,
 ) -> usize {
-    let deadline = tokio::time::Instant::now() + budget;
+    let deadline = std::time::Instant::now() + budget;
     loop {
         let have = probe_lines(path);
         if have >= count {
             return have;
         }
-        if task.is_finished() || tokio::time::Instant::now() >= deadline {
+        if task.is_finished() || std::time::Instant::now() >= deadline {
             return have;
         }
-        tokio::task::yield_now().await;
-        tokio::time::advance(Duration::from_millis(1)).await;
+        yield_reactor().await;
     }
 }
 
