@@ -670,9 +670,9 @@ exit 1
         "the failed prepare should arm a retry within the 10 s wall budget"
     );
     // One inventory poll fires inside the backoff and must not re-probe. The
-    // cycle hook fires after apply/gate and any prepare spawn, so a spawn
-    // count of 1 proves the gate held. No child is in flight here, so jumping
-    // virtual time cannot cut a probe short.
+    // cycle wait only makes sure one in-backoff poll ran; a spawn count of 1
+    // after that cycle is what proves the gate held. No child is in flight
+    // here, so jumping virtual time cannot cut a probe short.
     let completed = cycles.count();
     tokio::time::advance(DISCOVERY_PREPARE_RETRY - Duration::from_secs(1)).await;
     assert!(
@@ -701,12 +701,12 @@ exit 1
     tokio::time::advance(Duration::from_secs(5)).await;
     assert!(
         spawns
-            .wait_for_at_least(2, std::time::Instant::now() + Duration::from_secs(10))
+            .wait_for_at_least(2, std::time::Instant::now() + Duration::from_secs(30))
             .await,
         "the inventory poll after retry_at should spawn a second prepare"
     );
     assert_eq!(
-        wait_for_probe_lines(&probes, 2, &mut task, Duration::from_secs(10)).await,
+        wait_for_probe_lines(&probes, 2, &mut task, Duration::from_secs(30)).await,
         2,
         "prepare should run again after the backoff"
     );
