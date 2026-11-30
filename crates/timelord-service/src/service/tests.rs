@@ -1,5 +1,4 @@
-use super::hooks::yield_reactor;
-use super::test_support::{fixture_dir, run_from};
+use super::test_support::{fixture_dir, run_from, yield_reactor};
 use super::*;
 use timelord_core::Network;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -641,7 +640,8 @@ exit 1
     let status = loopback_status().await;
     config.service.status_listen = status;
     config.hardware.client_binary = Some(binary);
-    let mut retries = hooks::arm_prepare_retry(status);
+    let mut retries = hooks::arm(status, hooks::Kind::PrepareRetry);
+    let mut cycles = hooks::arm(status, hooks::Kind::InventoryCycle);
     let (signal, shutdown) = tokio::sync::oneshot::channel::<()>();
     let mut task = tokio::spawn(serve(
         config,
@@ -660,7 +660,6 @@ exit 1
         1,
         "the first discovered prepare should run"
     );
-    let first = tokio::time::Instant::now();
     // The serve loop stamps retry_at only after it observes the failed prepare
     // task. Wait for that arm instead of guessing how many yields it needs.
     assert!(
@@ -669,34 +668,31 @@ exit 1
             .await,
         "the failed prepare should arm a retry within the 10 s wall budget"
     );
-    let mut second = None;
-    let deadline = first + DISCOVERY_PREPARE_RETRY + Duration::from_secs(15);
-    while tokio::time::Instant::now() < deadline {
-        tokio::time::advance(Duration::from_secs(1)).await;
-        let slice = std::time::Instant::now() + Duration::from_millis(100);
-        loop {
-            if probe_lines(&probes) >= 2 {
-                second = Some(tokio::time::Instant::now());
-                break;
-            }
-            if task.is_finished() || std::time::Instant::now() >= slice {
-                break;
-            }
-            yield_reactor().await;
-        }
-        if second.is_some() {
-            break;
-        }
-    }
-    let second = second.expect("prepare should run again after the backoff");
-    let delay = second - first;
+    // One inventory poll fires inside the backoff and must not re-probe. No
+    // child is in flight here, so jumping virtual time cannot cut a probe short.
+    let completed = cycles.count();
+    tokio::time::advance(DISCOVERY_PREPARE_RETRY - Duration::from_secs(1)).await;
     assert!(
-        delay >= DISCOVERY_PREPARE_RETRY,
-        "a failed prepare must not re-probe during backoff; retried after {delay:?}"
+        cycles
+            .wait_for_at_least(
+                completed + 1,
+                std::time::Instant::now() + Duration::from_secs(10)
+            )
+            .await,
+        "the inventory poll before retry_at should run"
     );
-    assert!(
-        delay <= DISCOVERY_PREPARE_RETRY + Duration::from_secs(6),
-        "prepare should retry on the next inventory poll after the backoff; retried after {delay:?}"
+    assert_eq!(
+        probe_lines(&probes),
+        1,
+        "a failed prepare must not re-probe during backoff"
+    );
+    // The next poll is past retry_at. Wait on the wall clock so the retry
+    // child's 3 s virtual probe timeout is a 3 s wall budget.
+    tokio::time::advance(Duration::from_secs(5)).await;
+    assert_eq!(
+        wait_for_probe_lines(&probes, 2, &mut task, Duration::from_secs(10)).await,
+        2,
+        "prepare should run again after the backoff"
     );
     let _ = signal.send(());
     await_shutdown(&mut task, Duration::from_secs(10))

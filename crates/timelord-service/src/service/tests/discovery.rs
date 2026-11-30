@@ -123,7 +123,7 @@ async fn continuous_discovery_restores_a_configured_board_missing_from_inventory
         ));
     }
     crate::inventory::fixture::set(binary.clone(), discovered_devices(3));
-    let mut cycles = hooks::arm_inventory_cycle(status);
+    let mut cycles = hooks::arm(status, hooks::Kind::InventoryCycle);
     let (signal, shutdown) = tokio::sync::oneshot::channel::<()>();
     let mut task = tokio::spawn(serve(
         config,

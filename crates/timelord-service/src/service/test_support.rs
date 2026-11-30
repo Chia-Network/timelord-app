@@ -1,6 +1,15 @@
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Poll the reactor with a tiny virtual step. A wall-clock deadline, not this
+/// step, bounds waits on real work: a paused virtual budget can expire in
+/// milliseconds while the process-global `INITIALIZATION` lock or real I/O is
+/// still in flight.
+pub(super) async fn yield_reactor() {
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_nanos(1)).await;
+}
+
 pub(super) fn fixture_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "tl-service-{name}-{}-{}",
