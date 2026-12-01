@@ -106,6 +106,8 @@ All names below have the prefix `chia_timelord_`:
 | `last_node_message_timestamp_seconds` | gauge | Wall-clock time of the last observed node frame |
 | `last_peak_received_timestamp_seconds` | gauge | Wall-clock time of the last observed decoded peak |
 | `peak_updates_total` | counter; `result` | Scheduler accepted, ignored or rejected peak updates |
+| `fastest_timelord` | counter | Node peaks this timelord did not switch to: duplicate, lighter or already infused |
+| `slow_timelord` | counter | Node peaks this timelord had to switch to |
 | `unfinished_candidates_total` | counter; `outcome,source` | Unfinished-block admission outcomes from node frames or peak retries |
 | `scheduler_peak_height` | gauge | Accepted peak height, absent before a peak or after session replacement |
 | `deficit` | gauge | Accepted peak deficit, absent before a peak or after session replacement |
@@ -211,10 +213,19 @@ supervisor health and worker availability, lost diagnostics, last-good
 configuration fallback and unavailable sleep prevention.
 
 Keep full-node monitoring with the existing full-node exporter. This service does
-not emit `chia_full_node_*`, compact-proof series, exporter build information,
-arbitrary debug values, or legacy fastest/slow aliases without equivalent scheduler
-semantics. Block/signage alerts and the node's timelord-connection metrics continue
-to come from the full-node exporter.
+not emit `chia_full_node_*`, compact-proof series, exporter build information, or
+arbitrary debug values. Block/signage alerts and the node's timelord-connection
+metrics continue to come from the full-node exporter.
+
+`fastest_timelord` and `slow_timelord` are emitted with the names the
+full-node-side timelord exporter uses (`skipping_peak` -> fastest, `new_peak` ->
+slow). Fastest counts peaks that were ignored (duplicate or lighter) or whose
+block this timelord had already submitted an infusion for; slow counts accepted
+peaks it had not. Rejected peaks count in neither. Fastest plus slow equals the
+accepted plus ignored values of `peak_updates_total`. A submission is a node
+write, not network acceptance, and the Rust scheduler applies its own acceptance
+rules (for example, it has no orphan-skip rule), so the counts track intent, not
+byte-for-byte chia-blockchain behavior.
 
 Audit dashboard/alert selectors for `job`, `application`, `component`, `network`,
 region and instance names before changing targets. Our examples use job

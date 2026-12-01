@@ -1,5 +1,9 @@
 use super::*;
 
+#[path = "tests/node_fixture.rs"]
+mod node_fixture;
+use node_fixture::*;
+
 #[test]
 fn timelord_handshake_capability_is_advertised_once() {
     let greeting = timelord_handshake("mainnet");
@@ -22,9 +26,6 @@ fn timelord_handshake_capability_is_advertised_once() {
 }
 
 use crate::unix_now;
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
-use std::fs;
-use tokio::net::TcpListener;
 #[test]
 fn busy_node_confirmation_keeps_the_connection_and_withholds_stale_work() {
     let sent = Instant::now();
@@ -91,30 +92,14 @@ fn current_unfinished_envelope_is_exact_and_does_not_silently_ignore_mmr() {
 }
 #[test]
 fn invalid_candidate_does_not_reset_the_scheduler_or_discard_later_work() {
-    use dg_xch_core::protocols::timelord::{NewPeakTimelord, NewUnfinishedBlockTimelord};
-    let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../fixtures/dg-xch/chia_hf2.json")).unwrap();
-    let node = crate::network::tests::node();
-    let mut constants = crate::network::resolve(&node).unwrap().constants;
-    constants.hard_fork_height = 0;
-    constants.epoch_blocks = 768;
-    constants.number_zero_bits_plot_filter_v2 = 7;
-    constants.max_plot_strength = 9;
-    let mut scheduler = dg_xch_timelord::scheduler::Scheduler::new(constants, false, None).unwrap();
+    use dg_xch_core::protocols::timelord::NewUnfinishedBlockTimelord;
+    let fixture = fixture_json();
+    let mut scheduler = fixture_scheduler();
     let metrics = crate::observability::Metrics::new(timelord_core::Network::Mainnet).unwrap();
     let version = ChiaProtocolVersion::default();
-    let decode_hex = |text: &str| {
-        (0..text.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
-            .collect::<Vec<_>>()
-    };
-    let sequence = fixture["peer_sequence"].as_array().unwrap();
-    let raw = decode_hex(sequence[0]["bytes"].as_str().unwrap());
-    let peak: NewPeakTimelord = decode_exact(&raw).unwrap();
-    scheduler.set_peak(peak).unwrap();
+    scheduler.set_peak(fixture_peak()).unwrap();
     let generation = scheduler.generation();
-    let raw = decode_hex(sequence[1]["bytes"].as_str().unwrap());
+    let raw = fixture_peer_sequence(1);
     let mut bad: NewUnfinishedBlockTimelord = decode_exact(&raw).unwrap();
     bad.reward_chain_block.proof_of_space =
         serde_json::from_value(fixture["rows"][0]["reward_block"]["proof_of_space"].clone())
@@ -191,79 +176,15 @@ async fn custom_network_uses_the_exact_exported_id_over_authenticated_tls() {
     fixture("chia.net", false, true).await.unwrap();
 }
 async fn fixture(server_name: &str, board_fault: bool, custom: bool) -> Result<()> {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let mut parameters = CertificateParams::new(vec!["fixture-ca".into()])?;
-    parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let ca_key = KeyPair::generate()?;
-    let ca = parameters.self_signed(&ca_key)?;
-    let issuer = Issuer::from_params(&parameters, &ca_key);
-    let server_key = KeyPair::generate()?;
-    let server =
-        CertificateParams::new(vec!["chia.net".into()])?.signed_by(&server_key, &issuer)?;
-    let client_key = KeyPair::generate()?;
-    let client =
-        CertificateParams::new(vec!["timelord-fixture".into()])?.signed_by(&client_key, &issuer)?;
-    let temp = crate::test_dirs::TempDir::new(&format!("timelord-tls-fixture-{server_name}"));
-    let directory = temp.path().to_path_buf();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
-    fs::write(directory.join("client.crt"), client.pem())?;
-    fs::write(directory.join("client.key"), client_key.serialize_pem())?;
-    fs::set_permissions(
-        directory.join("client.key"),
-        fs::Permissions::from_mode(0o600),
-    )?;
-    fs::write(directory.join("ca.crt"), ca.pem())?;
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(ca.der().clone())?;
-    let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots)).build()?;
-    let server_tls = rustls::ServerConfig::builder()
-        .with_client_cert_verifier(verifier)
-        .with_single_cert(
-            vec![server.der().clone()],
-            rustls::pki_types::PrivateKeyDer::try_from(server_key.serialize_der())
-                .map_err(anyhow::Error::msg)?,
-        )?;
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let mut config = Config::default();
-    config.node_mut().host = "127.0.0.1".into();
-    config.node_mut().port = listener.local_addr()?.port();
-    config.node_mut().server_name = Some(server_name.into());
-    let network_id = if custom {
-        "ephemeral-fixture"
-    } else {
-        "testnet11"
-    };
-    if custom {
-        config.node_mut().network = crate::network::tests::node().network;
-        config.node_mut().network_definition = crate::network::tests::node().network_definition;
-    } else {
-        config.node_mut().network = timelord_core::Network::Testnet11;
-    }
-    config.node_mut().certificate = Some(directory.join("client.crt"));
-    config.node_mut().private_key = Some(directory.join("client.key"));
-    config.node_mut().ca_certificate = Some(directory.join("ca.crt"));
+    let TlsFixture {
+        _temp,
+        mut config,
+        listener,
+        server_tls,
+        network_id,
+    } = tls_fixture(server_name, custom).await?;
     let task = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await?;
-        let tls = tokio_rustls::TlsAcceptor::from(Arc::new(server_tls))
-            .accept(tcp)
-            .await?;
-        let mut socket = tokio_tungstenite::accept_async(tls).await?;
-        let incoming = socket.next().await.context("handshake missing")??;
-        let Message::Binary(bytes) = incoming else {
-            bail!("bad frame");
-        };
-        let message: ChiaMessage = decode_exact(&bytes)?;
-        let greeting: Handshake = decode_exact(message.data.as_slice())?;
-        assert_eq!(greeting.node_type, NodeType::Timelord as u8);
-        assert_eq!(greeting.network_id, network_id);
-        socket
-            .send(encode(
-                ProtocolMessageTypes::Handshake,
-                &handshake(network_id, NodeType::FullNode, 8444),
-                None,
-            )?)
-            .await?;
+        let mut socket = accept_node(listener, server_tls, network_id).await?;
         if board_fault {
             socket
                 .send(Message::Ping(b"board-isolation".to_vec().into()))
@@ -337,6 +258,25 @@ async fn fixture(server_name: &str, board_fault: bool, custom: bool) -> Result<(
 }
 #[tokio::test]
 async fn submissions_count_only_successful_sends() {
+    let (shared, stage, metrics) = submission_fixture();
+    assert!(
+        submit(&shared, SubmissionKind::Signage, &stage, async {
+            bail!("fixture send failed")
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(metrics.counter("submissions_total", &["signage"]), 0);
+    submit(&shared, SubmissionKind::Signage, &stage, async { Ok(()) })
+        .await
+        .unwrap();
+    assert_eq!(metrics.counter("submissions_total", &["signage"]), 1);
+}
+fn submission_fixture() -> (
+    crate::Shared,
+    timelord_supervisor::progress::Guard,
+    Arc<crate::observability::Metrics>,
+) {
     let metrics = crate::observability::Metrics::new(timelord_core::Network::Mainnet).unwrap();
     let process = crate::operational::State::new(metrics.clone());
     let shared = crate::Shared::new(
@@ -353,18 +293,64 @@ async fn submissions_count_only_successful_sends() {
         0,
         timelord_supervisor::progress::Stage::Scheduler,
     );
+    (shared, stage, metrics)
+}
+#[tokio::test]
+async fn submit_recorded_does_not_record_a_failed_write() {
+    let (shared, stage, metrics) = submission_fixture();
+    let hash = Bytes32::const_new([9; 32]);
+    let mut submitted = SubmittedInfusions::default();
     assert!(
-        submit(&shared, SubmissionKind::Signage, &stage, async {
-            bail!("fixture send failed")
-        })
+        submit_recorded(
+            &shared,
+            SubmissionKind::Infusion,
+            &stage,
+            async { bail!("fixture send failed") },
+            Some(hash),
+            &mut submitted,
+        )
         .await
         .is_err()
     );
-    assert_eq!(metrics.counter("submissions_total", &["signage"]), 0);
-    submit(&shared, SubmissionKind::Signage, &stage, async { Ok(()) })
-        .await
-        .unwrap();
-    assert_eq!(metrics.counter("submissions_total", &["signage"]), 1);
+    assert!(!submitted.take(&hash));
+    assert!(submitted.last_written().is_none());
+    assert_eq!(metrics.counter("submissions_total", &["infusion"]), 0);
+}
+#[tokio::test]
+async fn submit_recorded_records_an_infusion_after_a_successful_write() {
+    let (shared, stage, metrics) = submission_fixture();
+    let hash = Bytes32::const_new([9; 32]);
+    let mut submitted = SubmittedInfusions::default();
+    submit_recorded(
+        &shared,
+        SubmissionKind::Infusion,
+        &stage,
+        async { Ok(()) },
+        Some(hash),
+        &mut submitted,
+    )
+    .await
+    .unwrap();
+    assert_eq!(metrics.counter("submissions_total", &["infusion"]), 1);
+    assert!(submitted.last_written().is_some());
+    assert!(submitted.take(&hash));
+}
+#[tokio::test]
+async fn submit_recorded_without_an_infusion_records_nothing() {
+    let (shared, stage, _) = submission_fixture();
+    let mut submitted = SubmittedInfusions::default();
+    submit_recorded(
+        &shared,
+        SubmissionKind::Signage,
+        &stage,
+        async { Ok(()) },
+        None,
+        &mut submitted,
+    )
+    .await
+    .unwrap();
+    assert!(submitted.hashes.is_empty());
+    assert!(submitted.last_written().is_none());
 }
 #[tokio::test]
 async fn submission_transitions_the_scheduler_owner_instead_of_replacing_it() {
@@ -416,6 +402,60 @@ async fn rejects_an_incorrect_tls_server_name() {
 #[tokio::test]
 async fn full_node_session_keeps_answering_while_a_board_is_latched_off() {
     fixture("chia.net", true, false).await.unwrap();
+}
+#[tokio::test]
+async fn session_records_a_new_peak_from_the_node() {
+    let TlsFixture {
+        _temp,
+        config,
+        listener,
+        server_tls,
+        network_id,
+    } = tls_fixture("chia.net", true).await.unwrap();
+    let peak = fixture_peak();
+    let frame = encode(ProtocolMessageTypes::NewPeakTimelord, &peak, None).unwrap();
+    let task = tokio::spawn(async move {
+        let mut socket = accept_node(listener, server_tls, network_id).await?;
+        socket.send(frame).await?;
+        while let Some(_frame) = socket.next().await {}
+        Ok::<_, anyhow::Error>(())
+    });
+    let process = crate::operational::State::fixture();
+    let runtime = Arc::new(std::sync::Mutex::new(RuntimeState::default()));
+    let backend = AsicBackend::new(runtime.clone(), process.clone());
+    let shared = Arc::new(
+        crate::Shared::new(
+            None,
+            config,
+            runtime,
+            process,
+            unix_now(),
+            crate::unix_now(),
+        )
+        .routed_by_config(),
+    );
+    let metrics = shared.metrics().unwrap().clone();
+    let session = tokio::spawn(session(shared, Arc::new(backend)));
+    let observed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if metrics.counter("slow_timelord", &[]) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // session() does not exit on its own while no board is configured; abort is required.
+    session.abort();
+    let _ = session.await;
+    tokio::time::timeout(Duration::from_secs(3), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    observed.expect("the session did not record the node's peak");
+    assert_eq!(metrics.counter("peak_updates_total", &["accepted"]), 1);
+    assert_eq!(metrics.counter("fastest_timelord", &[]), 0);
 }
 
 struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
@@ -566,4 +606,151 @@ fn retry_rejection_counts_as_rejected_not_ignored() {
         metrics.counter("unfinished_candidates_total", &["ignored", "retry"]),
         0
     );
+}
+
+fn fixture_json() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../../../fixtures/dg-xch/chia_hf2.json")).unwrap()
+}
+
+fn fixture_peer_sequence(index: usize) -> Vec<u8> {
+    let fixture = fixture_json();
+    let text = fixture["peer_sequence"][index]["bytes"].as_str().unwrap();
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn fixture_peak() -> dg_xch_core::protocols::timelord::NewPeakTimelord {
+    decode_exact(&fixture_peer_sequence(0)).unwrap()
+}
+
+fn fixture_scheduler() -> Scheduler {
+    let node = crate::network::tests::node();
+    let mut constants = crate::network::resolve(&node).unwrap().constants;
+    constants.hard_fork_height = 0;
+    constants.epoch_blocks = 768;
+    constants.number_zero_bits_plot_filter_v2 = 7;
+    constants.max_plot_strength = 9;
+    Scheduler::new(constants, false, None).unwrap()
+}
+
+#[test]
+fn peak_standing_is_fastest_when_the_infused_hash_was_submitted() {
+    let peak = fixture_peak();
+    let hash = peak.reward_chain_block.get_unfinished().hash().unwrap();
+    let mut submitted = SubmittedInfusions::default();
+    submitted.record(hash);
+    let metrics = crate::observability::Metrics::new(timelord_core::Network::Mainnet).unwrap();
+    let result: Result<bool, std::io::Error> = Ok(true);
+    observe_peak(&result, &peak, &mut submitted, &metrics);
+    assert_eq!(metrics.counter("fastest_timelord", &[]), 1);
+    assert_eq!(metrics.counter("slow_timelord", &[]), 0);
+    assert_eq!(metrics.counter("peak_updates_total", &["accepted"]), 1);
+    observe_peak(&result, &peak, &mut submitted, &metrics);
+    assert_eq!(metrics.counter("fastest_timelord", &[]), 1);
+    assert_eq!(metrics.counter("slow_timelord", &[]), 1);
+}
+
+#[test]
+fn peak_standing_is_slow_when_an_unrelated_hash_was_submitted() {
+    let peak = fixture_peak();
+    let mut submitted = SubmittedInfusions::default();
+    submitted.record(Bytes32::const_new([7; 32]));
+    let metrics = crate::observability::Metrics::new(timelord_core::Network::Mainnet).unwrap();
+    let result: Result<bool, std::io::Error> = Ok(true);
+    observe_peak(&result, &peak, &mut submitted, &metrics);
+    assert_eq!(metrics.counter("slow_timelord", &[]), 1);
+    assert_eq!(metrics.counter("fastest_timelord", &[]), 0);
+}
+
+#[test]
+fn peak_standing_matches_the_scheduler_and_preserves_the_invariant() {
+    let peak = fixture_peak();
+    let mut scheduler = fixture_scheduler();
+    let metrics = crate::observability::Metrics::new(timelord_core::Network::Mainnet).unwrap();
+    let mut submitted = SubmittedInfusions::default();
+    for _ in 0..2 {
+        let result = scheduler.set_peak(peak.clone());
+        observe_peak(&result, &peak, &mut submitted, &metrics);
+    }
+    assert_eq!(metrics.counter("slow_timelord", &[]), 1);
+    assert_eq!(metrics.counter("fastest_timelord", &[]), 1);
+    let accepted = metrics.counter("peak_updates_total", &["accepted"]);
+    let ignored = metrics.counter("peak_updates_total", &["ignored"]);
+    assert_eq!(
+        metrics.counter("fastest_timelord", &[]) + metrics.counter("slow_timelord", &[]),
+        accepted + ignored
+    );
+}
+
+#[test]
+fn peak_standing_is_absent_for_a_rejected_peak() {
+    let peak = fixture_peak();
+    let metrics = crate::observability::Metrics::new(timelord_core::Network::Mainnet).unwrap();
+    let mut submitted = SubmittedInfusions::default();
+    let result: Result<bool, std::io::Error> = Err(std::io::Error::other("fixture rejection"));
+    observe_peak(&result, &peak, &mut submitted, &metrics);
+    assert_eq!(metrics.counter("peak_updates_total", &["rejected"]), 1);
+    assert_eq!(metrics.counter("fastest_timelord", &[]), 0);
+    assert_eq!(metrics.counter("slow_timelord", &[]), 0);
+}
+
+#[test]
+fn accepted_peak_clears_the_last_written_infusion() {
+    let peak = fixture_peak();
+    let mut submitted = SubmittedInfusions::default();
+    submitted.record(Bytes32::const_new([8; 32]));
+    assert!(submitted.last_written().is_some());
+    let metrics = crate::observability::Metrics::new(timelord_core::Network::Mainnet).unwrap();
+    let result: Result<bool, std::io::Error> = Ok(true);
+    observe_peak(&result, &peak, &mut submitted, &metrics);
+    assert!(submitted.last_written().is_none());
+}
+
+#[test]
+fn ignored_peak_keeps_the_last_written_infusion() {
+    let peak = fixture_peak();
+    let mut submitted = SubmittedInfusions::default();
+    submitted.record(Bytes32::const_new([8; 32]));
+    let metrics = crate::observability::Metrics::new(timelord_core::Network::Mainnet).unwrap();
+    let result: Result<bool, std::io::Error> = Ok(false);
+    observe_peak(&result, &peak, &mut submitted, &metrics);
+    assert!(submitted.last_written().is_some());
+}
+
+#[test]
+fn unfinished_hash_matches_the_fixture_rows() {
+    let fixture = fixture_json();
+    for row in fixture["rows"].as_array().unwrap() {
+        let block: dg_xch_core::blockchain::reward_chain_block::RewardChainBlock =
+            serde_json::from_value(row["reward_block"].clone()).unwrap();
+        let expected = row["unfinished_reward_hash"]
+            .as_str()
+            .unwrap()
+            .parse::<Bytes32>()
+            .unwrap();
+        assert_eq!(block.get_unfinished().hash().unwrap(), expected);
+    }
+}
+
+#[test]
+fn submitted_infusions_dedupe_repeated_hashes() {
+    let mut submitted = SubmittedInfusions::default();
+    let hash = Bytes32::const_new([42; 32]);
+    submitted.record(hash);
+    submitted.record(hash);
+    assert_eq!(submitted.hashes.len(), 1);
+}
+
+#[test]
+fn submitted_infusions_are_bounded_and_evict_the_oldest() {
+    let mut submitted = SubmittedInfusions::default();
+    let hash = |value: u8| Bytes32::const_new([value; 32]);
+    for value in 0..=SUBMITTED_INFUSIONS_LIMIT as u8 {
+        submitted.record(hash(value));
+    }
+    assert_eq!(submitted.hashes.len(), SUBMITTED_INFUSIONS_LIMIT);
+    assert!(!submitted.take(&hash(0)));
+    assert!(submitted.take(&hash(1)));
 }
