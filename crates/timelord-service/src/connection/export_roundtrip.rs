@@ -1,12 +1,11 @@
 //! Runs the real Python exporter and imports its output through the Rust importer.
-use crate::test_pki;
+use crate::{test_dirs::TempDir, test_pki};
 use dg_xch_servers::transport::TlsIdentity;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const NETWORK: &str = "ephemeral-roundtrip";
@@ -26,33 +25,6 @@ def generate_ca_signed_cert(ca_crt, ca_key, crt_path, key_path):
     shutil.copy(HERE / f"{digest}.crt", crt_path)
     shutil.copy(HERE / f"{digest}.key", key_path)
 "#;
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "timelord-export-roundtrip-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -89,7 +61,7 @@ fn exporter_path() -> PathBuf {
 
 #[test]
 fn exported_bundle_imports_with_matching_network_credentials_and_provenance() {
-    let temp = TempDir::new();
+    let temp = TempDir::new("timelord-export-roundtrip");
     let chia_root = temp.path().join("chia-root");
     let ca_directory = chia_root.join("config/ssl/ca");
     fs::create_dir_all(&ca_directory).unwrap();

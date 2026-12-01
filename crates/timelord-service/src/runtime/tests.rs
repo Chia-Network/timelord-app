@@ -23,9 +23,8 @@ fn timelord_handshake_capability_is_advertised_once() {
 
 use crate::unix_now;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
-use std::{fs, path::PathBuf};
+use std::fs;
 use tokio::net::TcpListener;
-struct Files(PathBuf);
 #[test]
 fn busy_node_confirmation_keeps_the_connection_and_withholds_stale_work() {
     let sent = Instant::now();
@@ -161,11 +160,6 @@ fn invalid_candidate_does_not_reset_the_scheduler_or_discard_later_work() {
         "later valid candidate was already admitted"
     );
 }
-impl Drop for Files {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 #[test]
 fn early_infused_request_keeps_the_validated_input_and_generation() {
     use dg_xch_core::blockchain::{
@@ -209,16 +203,8 @@ async fn fixture(server_name: &str, board_fault: bool, custom: bool) -> Result<(
     let client_key = KeyPair::generate()?;
     let client =
         CertificateParams::new(vec!["timelord-fixture".into()])?.signed_by(&client_key, &issuer)?;
-    let directory = std::env::temp_dir().join(format!(
-        "timelord-tls-fixture-{}-{}-{}",
-        std::process::id(),
-        server_name,
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos()
-    ));
-    fs::create_dir(&directory)?;
-    let _cleanup = Files(directory.clone());
+    let temp = crate::test_dirs::TempDir::new(&format!("timelord-tls-fixture-{server_name}"));
+    let directory = temp.path().to_path_buf();
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
     fs::write(directory.join("client.crt"), client.pem())?;
