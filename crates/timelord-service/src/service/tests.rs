@@ -694,11 +694,13 @@ exit 1
         1,
         "a failed prepare must not re-probe during backoff"
     );
-    // The next poll is past retry_at. The retry inventory poll is real work
-    // (process-global hardware initialization and possibly a real child), so
-    // wait for a second prepare spawn to be recorded, which happens only after
-    // the cycle is applied and the backoff gate has opened.
-    tokio::time::advance(Duration::from_secs(5)).await;
+    // The next poll is past retry_at. Wait for a second prepare spawn to be
+    // recorded, which happens only after the cycle is applied and the backoff
+    // gate has opened.
+    // Interval deadlines round up to the next 1 ms timer tick, so step a
+    // little past one full poll period; 1 ns yields would need ~10^6
+    // iterations to crawl that last millisecond.
+    tokio::time::advance(INVENTORY_POLL + Duration::from_millis(2)).await;
     assert!(
         spawns
             .wait_for_at_least(2, std::time::Instant::now() + Duration::from_secs(30))

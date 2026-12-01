@@ -341,6 +341,7 @@ fn spawn_http(
 /// before probing again so a persistent failure cannot occupy every
 /// inventory cycle.
 pub(crate) const DISCOVERY_PREPARE_RETRY: Duration = Duration::from_secs(30);
+pub(crate) const INVENTORY_POLL: Duration = Duration::from_secs(5);
 
 type DiscoveryPrepare = tokio::task::JoinHandle<(
     Option<std::path::PathBuf>,
@@ -489,7 +490,7 @@ pub(crate) async fn serve(
             stopped,
         )
     });
-    let mut poll = tokio::time::interval(Duration::from_secs(5));
+    let mut poll = tokio::time::interval(INVENTORY_POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut inventory_task: Option<tokio::task::JoinHandle<Result<Option<inventory::Topology>>>> =
         None;
