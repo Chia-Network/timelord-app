@@ -800,7 +800,10 @@ mod tests {
         c.hardware.boards[0].device_location = Some(12305);
         c.hardware.boards[1].device_location = Some(12306);
         c.hardware.boards[2].device_location = Some(12305);
-        assert!(c.validate().is_err());
+        assert_eq!(
+            c.validate().unwrap_err(),
+            "A board without a serial needs a USB location no other board uses"
+        );
     }
     #[test]
     fn boards_without_serials_or_locations_do_not_conflict() {

@@ -71,8 +71,8 @@
       ],
       "remembered_boards": [],
       "devices": [
-        {"name": "ASIC", "location": 4113},
-        {"name": "ASIC", "location": 4114}
+        {"name": "ASIC", "location": 4114},
+        {"name": "ASIC", "location": 4113}
       ],
       "expected_boards": [
         {"id": "usb-4113", "device_location": 4113},
