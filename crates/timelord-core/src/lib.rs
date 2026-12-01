@@ -330,6 +330,16 @@ impl BoardConfig {
             ProfileMode::Manual => "Manual",
         }
     }
+
+    /// Whether two boards could resolve to the same USB device. A board with a
+    /// serial claims by serial; a board without one claims its location.
+    pub fn conflicts_with(&self, other: &BoardConfig) -> bool {
+        let by_serial = self.serial.is_some() && self.serial == other.serial;
+        let by_location = (self.serial.is_none() || other.serial.is_none())
+            && self.device_location.is_some()
+            && self.device_location == other.device_location;
+        by_serial || by_location
+    }
 }
 fn default_temperature_limit() -> f64 {
     55.0
@@ -420,8 +430,6 @@ impl Config {
         }
         let mut ids = HashSet::new();
         let mut ports = self.service.reserved_ports();
-        let mut locations = HashSet::new();
-        let mut location_only = HashSet::new();
         let mut serials = HashSet::new();
         for b in &self.hardware.boards {
             if let Some(serial) = &b.serial
@@ -458,20 +466,20 @@ impl Config {
                     b.id
                 ));
             }
-            if let Some(location) = b.device_location {
-                if location == 0 {
-                    return Err("Explicit device locations must be nonzero and unique; location zero is ambiguous".into());
-                }
-                // A location-only board claims by location, so it conflicts with
-                // any other board there. Two serial boards claim by serial, so a
-                // reused location is stale metadata and does not conflict.
-                let already = !locations.insert(location);
-                if b.serial.is_none() {
-                    location_only.insert(location);
-                }
-                if already && (b.serial.is_none() || location_only.contains(&location)) {
-                    return Err("Explicit device locations must be nonzero and unique; location zero is ambiguous".into());
-                }
+            if let Some(location) = b.device_location
+                && location == 0
+            {
+                return Err(
+                    "Explicit device locations must be nonzero; location zero is ambiguous".into(),
+                );
+            }
+        }
+        for (index, board) in self.hardware.boards.iter().enumerate() {
+            if self.hardware.boards[index + 1..]
+                .iter()
+                .any(|other| board.conflicts_with(other))
+            {
+                return Err("Board device locations must be unique".into());
             }
         }
         if let Some(mapping) = &self.hardware.chain_assignments {
@@ -781,6 +789,14 @@ mod tests {
         c.hardware.boards[0].serial = Some("serial-a".into());
         c.hardware.boards[1].device_location = Some(location);
         c.hardware.boards[1].serial = Some("serial-b".into());
+        assert!(c.validate().is_ok());
+    }
+    #[test]
+    fn boards_without_serials_or_locations_do_not_conflict() {
+        let mut c = Config::default();
+        c.hardware.boards = vec![board("a", 18110), board("b", 18111)];
+        assert!(!c.hardware.boards[0].conflicts_with(&c.hardware.boards[1]));
+        assert!(!c.hardware.boards[1].conflicts_with(&c.hardware.boards[0]));
         assert!(c.validate().is_ok());
     }
     #[test]

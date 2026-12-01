@@ -230,6 +230,112 @@ fn plan_topology_does_not_restore_a_remembered_serial_onto_a_live_claim() {
 }
 
 #[test]
+fn plan_topology_does_not_restore_a_serial_board_onto_a_live_location_claim() {
+    let location_only: timelord_core::BoardConfig = toml::from_str(
+        "id='location'\nname='Location'\ndevice_location=5\nclient_port=18110\nprofile='automatic'",
+    )
+    .unwrap();
+    let remembered: timelord_core::BoardConfig = toml::from_str(
+        "id='remembered'\nname='Remembered'\nserial='serial-9'\ndevice_location=5\nclient_port=18111\nprofile='automatic'",
+    )
+    .unwrap();
+    let mut config = Config::default();
+    config.hardware.boards = vec![location_only.clone()];
+    config.hardware.remembered_boards = vec![remembered.clone()];
+    let topology = plan_topology(
+        config,
+        vec![Device {
+            name: "Chia VDF A".into(),
+            location: 5,
+            serial: None,
+        }],
+    )
+    .unwrap();
+    assert_eq!(topology.boards.len(), 1);
+    let live = &topology.boards[0];
+    assert_eq!(live.id, location_only.id);
+    assert_eq!(live.client_port, 18110);
+    assert_eq!(live.device_location, Some(5));
+    assert_eq!(live.serial, None);
+    assert!(
+        topology
+            .boards
+            .iter()
+            .all(|board| board.id != remembered.id)
+    );
+    let kept = topology
+        .remembered_boards
+        .iter()
+        .find(|board| board.id == remembered.id)
+        .expect("the stale serial board stays remembered");
+    assert_eq!(kept.client_port, 18111);
+    assert_eq!(kept.device_location, Some(5));
+}
+
+#[test]
+fn plan_topology_does_not_restore_a_serial_board_onto_a_new_anonymous_board() {
+    let staying: timelord_core::BoardConfig = toml::from_str(
+        "id='staying'\nname='Staying'\nserial='serial-0'\ndevice_location=3\nclient_port=18111\nprofile='automatic'",
+    )
+    .unwrap();
+    let remembered: timelord_core::BoardConfig = toml::from_str(
+        "id='remembered'\nname='Remembered'\nserial='serial-1'\ndevice_location=1\nclient_port=18112\nprofile='automatic'",
+    )
+    .unwrap();
+    let mut config = Config::default();
+    config.hardware.boards = vec![staying.clone()];
+    config.hardware.remembered_boards = vec![remembered.clone()];
+    let topology = plan_topology(
+        config,
+        vec![
+            Device {
+                name: "Chia VDF A".into(),
+                location: 3,
+                serial: Some("serial-0".into()),
+            },
+            Device {
+                name: "Chia VDF A".into(),
+                location: 1,
+                serial: None,
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(topology.boards.len(), 2);
+    let live = |serial: &str| {
+        topology
+            .boards
+            .iter()
+            .find(|board| board.serial.as_deref() == Some(serial))
+    };
+    let anchored = live("serial-0").expect("the staying board is live");
+    assert_eq!(anchored.id, staying.id);
+    assert_eq!(anchored.client_port, 18111);
+    assert_eq!(anchored.device_location, Some(3));
+    let anonymous = topology
+        .boards
+        .iter()
+        .find(|board| board.serial.is_none())
+        .expect("the new anonymous board is live");
+    assert_eq!(anonymous.id, "usb-1");
+    assert_eq!(anonymous.client_port, 18110);
+    assert_eq!(anonymous.device_location, Some(1));
+    assert!(
+        topology
+            .boards
+            .iter()
+            .all(|board| board.id != remembered.id)
+    );
+    let kept = topology
+        .remembered_boards
+        .iter()
+        .find(|board| board.id == remembered.id)
+        .expect("the stale serial board stays remembered");
+    assert_eq!(kept.client_port, 18112);
+    assert_eq!(kept.device_location, Some(1));
+}
+
+#[test]
 fn automatic_topology_survives_three_one_zero_two_three_and_remembers_settings() {
     let original = configured();
     let mut config = original.clone();
@@ -840,7 +946,7 @@ fn shared_board_identity_vectors_survive_the_restore_plan() {
         for (index, a) in topology.boards.iter().enumerate() {
             for b in &topology.boards[index + 1..] {
                 assert!(
-                    !(contends(a, b) || contends(b, a)),
+                    !a.conflicts_with(b),
                     "{}: live boards {} and {} contend",
                     vector.name,
                     a.id,

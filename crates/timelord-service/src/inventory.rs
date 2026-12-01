@@ -287,15 +287,6 @@ fn same_physical_board(a: &timelord_core::BoardConfig, b: &timelord_core::BoardC
     a.id == b.id && (a.serial.is_none() || b.serial.is_none() || a.serial == b.serial)
 }
 
-/// Whether two boards would resolve to the same USB device: by serial when the
-/// board has one, otherwise by its configured location.
-pub(crate) fn contends(a: &timelord_core::BoardConfig, b: &timelord_core::BoardConfig) -> bool {
-    match &a.serial {
-        Some(serial) => b.serial.as_ref() == Some(serial),
-        None => a.device_location.is_some() && a.device_location == b.device_location,
-    }
-}
-
 /// The first identifier of the form `usb-{location}` (then `-1`, `-2`, ...)
 /// that no configured or remembered board already uses.
 fn free_usb_id(location: u32, taken_ids: &std::collections::BTreeSet<String>) -> String {
@@ -448,7 +439,7 @@ pub(crate) fn known_configuration(mut config: Config) -> Config {
         if config.hardware.boards.len() < 3
             && !reserved.contains(&board.client_port)
             && !live.iter().any(|b| {
-                b.id == board.id || b.client_port == board.client_port || contends(&board, b)
+                b.id == board.id || b.client_port == board.client_port || board.conflicts_with(b)
             })
         {
             config.hardware.boards.push(board);
