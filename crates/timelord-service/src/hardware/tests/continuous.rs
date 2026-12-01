@@ -120,7 +120,7 @@ fn a_remembered_board_does_not_reclaim_a_port_taken_by_a_new_board() {
         },
     ];
     let planned = crate::inventory::connected_plan(config, devices).unwrap();
-    let config = continuous::known_configuration(planned);
+    let config = crate::inventory::known_configuration(planned);
     config.validate().unwrap();
     let ports: std::collections::BTreeSet<_> = config
         .hardware
@@ -163,7 +163,7 @@ fn a_remembered_board_does_not_reclaim_a_reserved_service_port() {
     ))
     .unwrap();
     config.hardware.remembered_boards = vec![remembered.clone()];
-    let config = continuous::known_configuration(config);
+    let config = crate::inventory::known_configuration(config);
     assert!(
         config.hardware.boards.iter().all(|board| board.id != "b0"),
         "a remembered board must not reclaim a reserved service port"

@@ -278,16 +278,22 @@ mod driver_path_tests;
 /// Same ASIC, even when a stale location-based identifier was later reused by
 /// a different board at that port. Serial wins; identical IDs only count when
 /// serials do not disagree.
-pub(crate) fn same_physical_board(
-    a: &timelord_core::BoardConfig,
-    b: &timelord_core::BoardConfig,
-) -> bool {
+fn same_physical_board(a: &timelord_core::BoardConfig, b: &timelord_core::BoardConfig) -> bool {
     if let Some(serial) = &a.serial
         && b.serial.as_ref() == Some(serial)
     {
         return true;
     }
     a.id == b.id && (a.serial.is_none() || b.serial.is_none() || a.serial == b.serial)
+}
+
+/// Whether two boards would resolve to the same USB device: by serial when the
+/// board has one, otherwise by its configured location.
+pub(crate) fn contends(a: &timelord_core::BoardConfig, b: &timelord_core::BoardConfig) -> bool {
+    match &a.serial {
+        Some(serial) => b.serial.as_ref() == Some(serial),
+        None => a.device_location.is_some() && a.device_location == b.device_location,
+    }
 }
 
 /// The first identifier of the form `usb-{location}` (then `-1`, `-2`, ...)
@@ -435,6 +441,22 @@ pub(crate) fn connected_plan(mut config: Config, devices: Vec<Device>) -> Result
     Ok(config)
 }
 
+pub(crate) fn known_configuration(mut config: Config) -> Config {
+    let reserved = config.service.reserved_ports();
+    for board in config.hardware.remembered_boards.clone() {
+        let live = &config.hardware.boards;
+        if config.hardware.boards.len() < 3
+            && !reserved.contains(&board.client_port)
+            && !live.iter().any(|b| {
+                b.id == board.id || b.client_port == board.client_port || contends(&board, b)
+            })
+        {
+            config.hardware.boards.push(board);
+        }
+    }
+    config
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Topology {
     pub boards: Vec<timelord_core::BoardConfig>,
@@ -452,8 +474,8 @@ impl Topology {
 }
 
 pub(crate) fn plan_topology(config: Config, devices: Vec<Device>) -> Result<Topology> {
-    let config = connected_plan(config, devices)?;
-    let config = crate::hardware::continuous::known_configuration(config);
+    let config = known_configuration(connected_plan(config, devices)?);
+    config.validate().map_err(anyhow::Error::msg)?;
     Ok(Topology {
         boards: config.hardware.boards,
         remembered_boards: config.hardware.remembered_boards,

@@ -421,6 +421,7 @@ impl Config {
         let mut ids = HashSet::new();
         let mut ports = self.service.reserved_ports();
         let mut locations = HashSet::new();
+        let mut location_only = HashSet::new();
         let mut serials = HashSet::new();
         for b in &self.hardware.boards {
             if let Some(serial) = &b.serial
@@ -457,10 +458,20 @@ impl Config {
                     b.id
                 ));
             }
-            if let Some(location) = b.device_location
-                && (location == 0 || !locations.insert(location))
-            {
-                return Err("Explicit device locations must be nonzero and unique; location zero is ambiguous".into());
+            if let Some(location) = b.device_location {
+                if location == 0 {
+                    return Err("Explicit device locations must be nonzero and unique; location zero is ambiguous".into());
+                }
+                // A location-only board claims by location, so it conflicts with
+                // any other board there. Two serial boards claim by serial, so a
+                // reused location is stale metadata and does not conflict.
+                let already = !locations.insert(location);
+                if b.serial.is_none() {
+                    location_only.insert(location);
+                }
+                if already && (b.serial.is_none() || location_only.contains(&location)) {
+                    return Err("Explicit device locations must be nonzero and unique; location zero is ambiguous".into());
+                }
             }
         }
         if let Some(mapping) = &self.hardware.chain_assignments {
@@ -739,6 +750,38 @@ mod tests {
         c.hardware.boards[1].client_port = 18111;
         c.hardware.boards[0].device_location = Some(0);
         assert!(c.validate().is_err());
+    }
+    #[test]
+    fn location_claims_only_allow_reuse_between_serial_boards() {
+        let location = 12305;
+
+        let mut c = Config::default();
+        c.hardware.boards = vec![board("a", 18110), board("b", 18111)];
+        c.hardware.boards[0].device_location = Some(location);
+        c.hardware.boards[1].device_location = Some(location);
+        assert!(c.validate().is_err());
+
+        let mut c = Config::default();
+        c.hardware.boards = vec![board("a", 18110), board("b", 18111)];
+        c.hardware.boards[0].device_location = Some(location);
+        c.hardware.boards[1].device_location = Some(location);
+        c.hardware.boards[1].serial = Some("serial-b".into());
+        assert!(c.validate().is_err());
+
+        let mut c = Config::default();
+        c.hardware.boards = vec![board("a", 18110), board("b", 18111)];
+        c.hardware.boards[0].device_location = Some(location);
+        c.hardware.boards[0].serial = Some("serial-a".into());
+        c.hardware.boards[1].device_location = Some(location);
+        assert!(c.validate().is_err());
+
+        let mut c = Config::default();
+        c.hardware.boards = vec![board("a", 18110), board("b", 18111)];
+        c.hardware.boards[0].device_location = Some(location);
+        c.hardware.boards[0].serial = Some("serial-a".into());
+        c.hardware.boards[1].device_location = Some(location);
+        c.hardware.boards[1].serial = Some("serial-b".into());
+        assert!(c.validate().is_ok());
     }
     #[test]
     fn rejects_public_status_and_partial_credentials() {
