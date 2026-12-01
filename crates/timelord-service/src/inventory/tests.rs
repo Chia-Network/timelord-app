@@ -53,6 +53,21 @@ fn devices(indices: &[u32]) -> Vec<Device> {
         })
         .collect()
 }
+fn configured_board(
+    id: &str,
+    serial: Option<&str>,
+    location: Option<u32>,
+    port: u16,
+) -> timelord_core::BoardConfig {
+    let mut toml = format!("id='{id}'\nname='{id}'\nclient_port={port}\nprofile='automatic'");
+    if let Some(serial) = serial {
+        toml.push_str(&format!("\nserial='{serial}'"));
+    }
+    if let Some(location) = location {
+        toml.push_str(&format!("\ndevice_location={location}"));
+    }
+    toml::from_str(&toml).unwrap()
+}
 #[test]
 fn automatic_ports_skip_http_listeners_across_hotplug() {
     let mut config = Config::default();
@@ -108,14 +123,8 @@ fn known_configuration_restores_a_missing_configured_board_after_connected_plan(
 
 #[test]
 fn plan_topology_keeps_a_location_claim_loser_remembered_beside_the_serial_winner() {
-    let loser: timelord_core::BoardConfig = toml::from_str(
-        "id='loser'\nname='Loser'\ndevice_location=1\nclient_port=18110\nprofile='automatic'",
-    )
-    .unwrap();
-    let winner: timelord_core::BoardConfig = toml::from_str(
-        "id='winner'\nname='Winner'\nserial='serial-1'\ndevice_location=2\nclient_port=18111\nprofile='automatic'",
-    )
-    .unwrap();
+    let loser = configured_board("loser", None, Some(1), 18110);
+    let winner = configured_board("winner", Some("serial-1"), Some(2), 18111);
     let mut config = Config::default();
     config.hardware.boards = vec![loser, winner];
     let topology = plan_topology(
@@ -145,14 +154,8 @@ fn plan_topology_keeps_a_location_claim_loser_remembered_beside_the_serial_winne
 
 #[test]
 fn plan_topology_restores_a_serial_board_when_its_old_location_is_reused() {
-    let staying: timelord_core::BoardConfig = toml::from_str(
-        "id='staying'\nname='Staying'\nserial='serial-0'\ndevice_location=3\nclient_port=18111\nprofile='automatic'",
-    )
-    .unwrap();
-    let remembered: timelord_core::BoardConfig = toml::from_str(
-        "id='remembered'\nname='Remembered'\nserial='serial-1'\ndevice_location=1\nclient_port=18112\nprofile='automatic'",
-    )
-    .unwrap();
+    let staying = configured_board("staying", Some("serial-0"), Some(3), 18111);
+    let remembered = configured_board("remembered", Some("serial-1"), Some(1), 18112);
     let mut config = Config::default();
     config.hardware.boards = vec![staying.clone()];
     config.hardware.remembered_boards = vec![remembered.clone()];
@@ -190,14 +193,8 @@ fn plan_topology_restores_a_serial_board_when_its_old_location_is_reused() {
 
 #[test]
 fn plan_topology_does_not_restore_a_remembered_serial_onto_a_live_claim() {
-    let location_only: timelord_core::BoardConfig = toml::from_str(
-        "id='location'\nname='Location'\ndevice_location=1\nclient_port=18110\nprofile='automatic'",
-    )
-    .unwrap();
-    let remembered: timelord_core::BoardConfig = toml::from_str(
-        "id='remembered'\nname='Remembered'\nserial='shared'\ndevice_location=2\nclient_port=18111\nprofile='automatic'",
-    )
-    .unwrap();
+    let location_only = configured_board("location", None, Some(1), 18110);
+    let remembered = configured_board("remembered", Some("shared"), Some(2), 18111);
     let mut config = Config::default();
     config.hardware.boards = vec![location_only.clone()];
     config.hardware.remembered_boards = vec![remembered.clone()];
@@ -231,14 +228,8 @@ fn plan_topology_does_not_restore_a_remembered_serial_onto_a_live_claim() {
 
 #[test]
 fn plan_topology_does_not_restore_a_serial_board_onto_a_live_location_claim() {
-    let location_only: timelord_core::BoardConfig = toml::from_str(
-        "id='location'\nname='Location'\ndevice_location=5\nclient_port=18110\nprofile='automatic'",
-    )
-    .unwrap();
-    let remembered: timelord_core::BoardConfig = toml::from_str(
-        "id='remembered'\nname='Remembered'\nserial='serial-9'\ndevice_location=5\nclient_port=18111\nprofile='automatic'",
-    )
-    .unwrap();
+    let location_only = configured_board("location", None, Some(5), 18110);
+    let remembered = configured_board("remembered", Some("serial-9"), Some(5), 18111);
     let mut config = Config::default();
     config.hardware.boards = vec![location_only.clone()];
     config.hardware.remembered_boards = vec![remembered.clone()];
@@ -274,14 +265,8 @@ fn plan_topology_does_not_restore_a_serial_board_onto_a_live_location_claim() {
 
 #[test]
 fn plan_topology_does_not_restore_a_serial_board_onto_a_new_anonymous_board() {
-    let staying: timelord_core::BoardConfig = toml::from_str(
-        "id='staying'\nname='Staying'\nserial='serial-0'\ndevice_location=3\nclient_port=18111\nprofile='automatic'",
-    )
-    .unwrap();
-    let remembered: timelord_core::BoardConfig = toml::from_str(
-        "id='remembered'\nname='Remembered'\nserial='serial-1'\ndevice_location=1\nclient_port=18112\nprofile='automatic'",
-    )
-    .unwrap();
+    let staying = configured_board("staying", Some("serial-0"), Some(3), 18111);
+    let remembered = configured_board("remembered", Some("serial-1"), Some(1), 18112);
     let mut config = Config::default();
     config.hardware.boards = vec![staying.clone()];
     config.hardware.remembered_boards = vec![remembered.clone()];

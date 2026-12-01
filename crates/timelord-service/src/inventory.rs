@@ -15,6 +15,16 @@ pub struct Device {
     pub serial: Option<String>,
 }
 
+/// Whether a configured board would claim this discovered device.
+/// A board with a serial claims by serial; a board without one claims
+/// its location. Board-to-device counterpart of BoardConfig::conflicts_with.
+fn claims(board: &timelord_core::BoardConfig, device: &Device) -> bool {
+    match &board.serial {
+        Some(serial) => device.serial.as_ref() == Some(serial),
+        None => board.device_location == Some(device.location),
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub fn native(path: &Path) -> Result<Vec<Device>> {
     use std::ffi::{CString, c_char, c_void};
@@ -256,13 +266,7 @@ pub async fn discover(config: &Config) -> Result<Vec<Device>> {
 
 /// Never substitute a different board at the old USB location for a known serial.
 pub fn board_location(board: &timelord_core::BoardConfig, devices: &[Device]) -> Result<u32> {
-    let matches: Vec<_> = devices
-        .iter()
-        .filter(|d| match &board.serial {
-            Some(serial) => d.serial.as_ref() == Some(serial),
-            None => board.device_location == Some(d.location),
-        })
-        .collect();
+    let matches: Vec<_> = devices.iter().filter(|d| claims(board, d)).collect();
     if matches.len() != 1 {
         bail!(
             "{} is disconnected, busy, or has an ambiguous USB identity",
@@ -340,11 +344,7 @@ pub(crate) fn connected_plan(mut config: Config, devices: Vec<Device>) -> Result
                 continue;
             }
             let found = devices.iter().enumerate().find(|(device_index, device)| {
-                !claimed_devices.contains(device_index)
-                    && match &board.serial {
-                        Some(serial) => device.serial.as_ref() == Some(serial),
-                        None => board.device_location == Some(device.location),
-                    }
+                !claimed_devices.contains(device_index) && claims(board, device)
             });
             if let Some((device_index, _)) = found {
                 claimed_devices.insert(device_index);

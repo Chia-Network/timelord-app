@@ -479,7 +479,9 @@ impl Config {
                 .iter()
                 .any(|other| board.conflicts_with(other))
             {
-                return Err("Board device locations must be unique".into());
+                return Err(
+                    "A board without a serial needs a USB location no other board uses".into(),
+                );
             }
         }
         if let Some(mapping) = &self.hardware.chain_assignments {
@@ -790,6 +792,15 @@ mod tests {
         c.hardware.boards[1].device_location = Some(location);
         c.hardware.boards[1].serial = Some("serial-b".into());
         assert!(c.validate().is_ok());
+    }
+    #[test]
+    fn location_conflicts_are_checked_between_non_adjacent_boards() {
+        let mut c = Config::default();
+        c.hardware.boards = vec![board("a", 18110), board("b", 18111), board("c", 18112)];
+        c.hardware.boards[0].device_location = Some(12305);
+        c.hardware.boards[1].device_location = Some(12306);
+        c.hardware.boards[2].device_location = Some(12305);
+        assert!(c.validate().is_err());
     }
     #[test]
     fn boards_without_serials_or_locations_do_not_conflict() {
