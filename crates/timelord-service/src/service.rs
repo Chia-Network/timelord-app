@@ -341,6 +341,7 @@ fn spawn_http(
 /// before probing again so a persistent failure cannot occupy every
 /// inventory cycle.
 pub(crate) const DISCOVERY_PREPARE_RETRY: Duration = Duration::from_secs(30);
+pub(crate) const INVENTORY_POLL: Duration = Duration::from_secs(5);
 
 type DiscoveryPrepare = tokio::task::JoinHandle<(
     Option<std::path::PathBuf>,
@@ -393,6 +394,8 @@ pub(crate) async fn serve(
 ) -> Result<()> {
     tokio::pin!(signal);
     let requested_config = config.clone();
+    #[cfg(test)]
+    let status_listen = config.service.status_listen;
     let service_started_unix = unix_now();
     let process =
         operational::State::new(observability::Metrics::new(config.node().network.clone())?);
@@ -487,7 +490,7 @@ pub(crate) async fn serve(
             stopped,
         )
     });
-    let mut poll = tokio::time::interval(Duration::from_secs(5));
+    let mut poll = tokio::time::interval(INVENTORY_POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut inventory_task: Option<tokio::task::JoinHandle<Result<Option<inventory::Topology>>>> =
         None;
@@ -531,29 +534,28 @@ pub(crate) async fn serve(
             }
             result=async{prepare_task.as_mut().expect("prepare").await}, if prepare_task.is_some()=>{
                 prepare_task.take();
-                match result.context("Automatic capability task failed")? {
-                    (binary, Ok(native)) => {
-                        if binary != run.shared.config.hardware.client_binary {
-                            tracing::warn!(
-                                "Ignoring Automatic capabilities prepared for a superseded native client"
-                            );
-                        } else if let Err(error) = run.adopt_prepared_native(native, &current) {
-                            tracing::warn!(
-                                error = %format!("{error:#}"),
-                                "Automatic capabilities could not be prepared for discovered boards; clients not started"
-                            );
-                            prepare_retry_at = Some(
-                                tokio::time::Instant::now() + DISCOVERY_PREPARE_RETRY,
-                            );
-                        } else {
-                            prepare_retry_at = None;
-                            if inventory_task.is_none() {
-                                let shared=run.shared.clone();
-                                inventory_task=Some(tokio::spawn(async move{inventory::discover_topology(&shared).await}));
-                            }
+                let (binary, prepared) = result.context("Automatic capability task failed")?;
+                let prepared = match prepared {
+                    Ok(native) if binary == run.shared.config.hardware.client_binary => {
+                        run.adopt_prepared_native(native, &current)
+                    }
+                    Ok(_) => {
+                        tracing::warn!(
+                            "Ignoring Automatic capabilities prepared for a superseded native client"
+                        );
+                        continue;
+                    }
+                    Err(error) => Err(error),
+                };
+                match prepared {
+                    Ok(()) => {
+                        prepare_retry_at = None;
+                        if inventory_task.is_none() {
+                            let shared=run.shared.clone();
+                            inventory_task=Some(tokio::spawn(async move{inventory::discover_topology(&shared).await}));
                         }
                     }
-                    (_, Err(error)) => {
+                    Err(error) => {
                         tracing::warn!(
                             error = %format!("{error:#}"),
                             "Automatic capabilities could not be prepared for discovered boards; clients not started"
@@ -561,6 +563,8 @@ pub(crate) async fn serve(
                         prepare_retry_at = Some(
                             tokio::time::Instant::now() + DISCOVERY_PREPARE_RETRY,
                         );
+                        #[cfg(test)]
+                        hooks::record(status_listen, hooks::Kind::PrepareRetry);
                     }
                 }
                 continue;
@@ -574,18 +578,22 @@ pub(crate) async fn serve(
             }
         };
         // Inventory failures are never interpreted as unplugged boards.
-        if let Ok(topology) = candidate
-            && let Some(prepare_config) = run.apply_inventory(topology, &current)?
-        {
-            let idle = prepare_task.is_none();
-            let ready =
-                prepare_retry_at.is_none_or(|deadline| tokio::time::Instant::now() >= deadline);
-            if idle && ready {
-                prepare_task = Some(spawn_discovery_prepare(
-                    prepare_config,
-                    run.shared.native.clone(),
-                ));
+        if let Ok(topology) = candidate {
+            if let Some(prepare_config) = run.apply_inventory(topology, &current)? {
+                let idle = prepare_task.is_none();
+                let ready =
+                    prepare_retry_at.is_none_or(|deadline| tokio::time::Instant::now() >= deadline);
+                if idle && ready {
+                    prepare_task = Some(spawn_discovery_prepare(
+                        prepare_config,
+                        run.shared.native.clone(),
+                    ));
+                    #[cfg(test)]
+                    hooks::record(status_listen, hooks::Kind::PrepareSpawn);
+                }
             }
+            #[cfg(test)]
+            hooks::record(status_listen, hooks::Kind::InventoryCycle);
         }
     };
     process.stop();
@@ -729,6 +737,9 @@ pub(crate) async fn shutdown_signal() {
 pub(crate) async fn shutdown_signal_from(mut term: tokio::signal::unix::Signal) {
     tokio::select! {_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}
 }
+
+#[cfg(test)]
+mod hooks;
 
 #[cfg(test)]
 mod inventory_tests;

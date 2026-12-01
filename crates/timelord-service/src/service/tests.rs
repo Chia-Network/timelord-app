@@ -1,4 +1,4 @@
-use super::test_support::{fixture_dir, run_from};
+use super::test_support::{fixture_dir, run_from, yield_reactor};
 use super::*;
 use timelord_core::Network;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -536,32 +536,24 @@ fn probe_lines(path: &std::path::Path) -> usize {
         .count()
 }
 
-/// Wait for `count` probe lines under paused time. Advances virtual time in
-/// 1ms steps so the I/O driver is polled, without sleeping on the wall clock.
+/// Wait for `count` probe lines on a wall-clock budget. The probe is real work
+/// (a child process), so virtual time must not be the deadline.
 async fn wait_for_probe_lines(
     path: &std::path::Path,
     count: usize,
     task: &mut tokio::task::JoinHandle<Result<()>>,
     budget: Duration,
 ) -> usize {
-    let deadline = tokio::time::Instant::now() + budget;
+    let deadline = std::time::Instant::now() + budget;
     loop {
         let have = probe_lines(path);
         if have >= count {
             return have;
         }
-        if task.is_finished() || tokio::time::Instant::now() >= deadline {
+        if task.is_finished() || std::time::Instant::now() >= deadline {
             return have;
         }
-        tokio::task::yield_now().await;
-        tokio::time::advance(Duration::from_millis(1)).await;
-    }
-}
-
-async fn yield_paused(steps: usize) {
-    for _ in 0..steps {
-        tokio::task::yield_now().await;
-        tokio::time::advance(Duration::from_millis(1)).await;
+        yield_reactor().await;
     }
 }
 
@@ -645,8 +637,12 @@ exit 1
     );
     crate::inventory::fixture::set(binary.clone(), discovered_devices(3));
     let mut config = Config::default();
-    config.service.status_listen = loopback_status().await;
+    let status = loopback_status().await;
+    config.service.status_listen = status;
     config.hardware.client_binary = Some(binary);
+    let mut retries = hooks::arm(status, hooks::Kind::PrepareRetry);
+    let mut spawns = hooks::arm(status, hooks::Kind::PrepareSpawn);
+    let mut cycles = hooks::arm(status, hooks::Kind::InventoryCycle);
     let (signal, shutdown) = tokio::sync::oneshot::channel::<()>();
     let mut task = tokio::spawn(serve(
         config,
@@ -658,24 +654,61 @@ exit 1
         },
     ));
     let probes = dir.join("probes");
+    // A real child process must start under heavy parallel load; this is a
+    // wall-clock ceiling, not a backoff sleep.
     assert_eq!(
-        wait_for_probe_lines(&probes, 1, &mut task, Duration::from_secs(1)).await,
+        wait_for_probe_lines(&probes, 1, &mut task, Duration::from_secs(10)).await,
         1,
         "the first discovered prepare should run"
     );
-    // Let the serve loop observe the failure and start the backoff before
-    // virtual time jumps; otherwise retry_at is stamped after the jump.
-    yield_paused(64).await;
+    // The serve loop stamps retry_at only after it observes the failed prepare
+    // task. Wait for that arm instead of guessing how many yields it needs.
+    assert!(
+        retries
+            .wait_for_at_least(1, std::time::Instant::now() + Duration::from_secs(10))
+            .await,
+        "the failed prepare should arm a retry within the 10 s wall budget"
+    );
+    // One inventory poll fires inside the backoff and must not re-probe. The
+    // cycle wait only makes sure one in-backoff poll ran; a spawn count of 1
+    // after that cycle is what proves the gate held. No child is in flight
+    // here, so jumping virtual time cannot cut a probe short.
+    let completed = cycles.count();
     tokio::time::advance(DISCOVERY_PREPARE_RETRY - Duration::from_secs(1)).await;
-    yield_paused(64).await;
+    assert!(
+        cycles
+            .wait_for_at_least(
+                completed + 1,
+                std::time::Instant::now() + Duration::from_secs(10)
+            )
+            .await,
+        "the inventory poll before retry_at should run"
+    );
+    assert_eq!(
+        spawns.count(),
+        1,
+        "a failed prepare must not spawn again during backoff"
+    );
     assert_eq!(
         probe_lines(&probes),
         1,
         "a failed prepare must not re-probe during backoff"
     );
-    tokio::time::advance(Duration::from_secs(6)).await;
+    // The next poll is past retry_at. Wait for a second prepare spawn to be
+    // recorded, which happens only after the cycle is applied and the backoff
+    // gate has opened.
+    // Interval deadlines round up to the next 1 ms timer tick, so step a
+    // little past one full poll period; 1 ns yields would need ~10^6
+    // iterations to crawl that last millisecond.
+    tokio::time::advance(INVENTORY_POLL + Duration::from_millis(2)).await;
+    assert!(
+        spawns
+            .wait_for_at_least(2, std::time::Instant::now() + Duration::from_secs(30))
+            .await,
+        "the inventory poll after retry_at should spawn a second prepare"
+    );
     assert_eq!(
-        wait_for_probe_lines(&probes, 2, &mut task, Duration::from_secs(2)).await,
+        wait_for_probe_lines(&probes, 2, &mut task, Duration::from_secs(30)).await,
         2,
         "prepare should run again after the backoff"
     );
