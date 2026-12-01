@@ -53,6 +53,21 @@ fn devices(indices: &[u32]) -> Vec<Device> {
         })
         .collect()
 }
+fn configured_board(
+    id: &str,
+    serial: Option<&str>,
+    location: Option<u32>,
+    port: u16,
+) -> timelord_core::BoardConfig {
+    let mut toml = format!("id='{id}'\nname='{id}'\nclient_port={port}\nprofile='automatic'");
+    if let Some(serial) = serial {
+        toml.push_str(&format!("\nserial='{serial}'"));
+    }
+    if let Some(location) = location {
+        toml.push_str(&format!("\ndevice_location={location}"));
+    }
+    toml::from_str(&toml).unwrap()
+}
 #[test]
 fn automatic_ports_skip_http_listeners_across_hotplug() {
     let mut config = Config::default();
@@ -92,7 +107,7 @@ fn known_configuration_restores_a_missing_configured_board_after_connected_plan(
             .iter()
             .any(|board| board.id == "b0")
     );
-    let config = crate::hardware::continuous::known_configuration(plan);
+    let config = known_configuration(plan);
     assert_eq!(config.hardware.boards.len(), 3);
     let restored = config
         .hardware
@@ -104,6 +119,205 @@ fn known_configuration_restores_a_missing_configured_board_after_connected_plan(
     assert_eq!(restored.name, "B0");
     assert_eq!(restored.client_port, 18110);
     assert_eq!(restored.device_location, Some(1));
+}
+
+#[test]
+fn plan_topology_keeps_a_location_claim_loser_remembered_beside_the_serial_winner() {
+    let loser = configured_board("loser", None, Some(1), 18110);
+    let winner = configured_board("winner", Some("serial-1"), Some(2), 18111);
+    let mut config = Config::default();
+    config.hardware.boards = vec![loser, winner];
+    let topology = plan_topology(
+        config,
+        vec![Device {
+            name: "Chia VDF A".into(),
+            location: 1,
+            serial: Some("serial-1".into()),
+        }],
+    )
+    .unwrap();
+    let live: Vec<_> = topology
+        .boards
+        .iter()
+        .filter(|board| board.device_location == Some(1))
+        .collect();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].id, "winner");
+    assert!(topology.boards.iter().all(|board| board.id != "loser"));
+    assert!(
+        topology
+            .remembered_boards
+            .iter()
+            .any(|board| board.id == "loser")
+    );
+}
+
+#[test]
+fn plan_topology_restores_a_serial_board_when_its_old_location_is_reused() {
+    let staying = configured_board("staying", Some("serial-0"), Some(3), 18111);
+    let remembered = configured_board("remembered", Some("serial-1"), Some(1), 18112);
+    let mut config = Config::default();
+    config.hardware.boards = vec![staying.clone()];
+    config.hardware.remembered_boards = vec![remembered.clone()];
+    let topology = plan_topology(
+        config,
+        vec![
+            Device {
+                name: "Chia VDF A".into(),
+                location: 3,
+                serial: Some("serial-0".into()),
+            },
+            Device {
+                name: "Chia VDF A".into(),
+                location: 1,
+                serial: Some("serial-2".into()),
+            },
+        ],
+    )
+    .unwrap();
+    let live = |serial: &str| {
+        topology
+            .boards
+            .iter()
+            .find(|board| board.serial.as_deref() == Some(serial))
+    };
+    assert_eq!(live("serial-0").unwrap().id, staying.id);
+    let restored = live("serial-1").expect("the serial board returns despite its old location");
+    assert_eq!(restored.id, remembered.id);
+    assert_eq!(restored.client_port, 18112);
+    let new_board = live("serial-2").expect("the new board is live at the reused location");
+    assert_eq!(new_board.device_location, Some(1));
+    assert_eq!(new_board.client_port, 18110);
+    assert_eq!(topology.boards.len(), 3);
+}
+
+#[test]
+fn plan_topology_does_not_restore_a_remembered_serial_onto_a_live_claim() {
+    let location_only = configured_board("location", None, Some(1), 18110);
+    let remembered = configured_board("remembered", Some("shared"), Some(2), 18111);
+    let mut config = Config::default();
+    config.hardware.boards = vec![location_only.clone()];
+    config.hardware.remembered_boards = vec![remembered.clone()];
+    let topology = plan_topology(
+        config,
+        vec![Device {
+            name: "Chia VDF A".into(),
+            location: 1,
+            serial: Some("shared".into()),
+        }],
+    )
+    .unwrap();
+    assert_eq!(topology.boards.len(), 1);
+    let live = &topology.boards[0];
+    assert_eq!(live.id, location_only.id);
+    assert_eq!(live.serial.as_deref(), Some("shared"));
+    assert_eq!(live.device_location, Some(1));
+    assert!(
+        topology
+            .boards
+            .iter()
+            .all(|board| board.id != remembered.id)
+    );
+    assert!(
+        topology
+            .remembered_boards
+            .iter()
+            .any(|board| board.id == remembered.id)
+    );
+}
+
+#[test]
+fn plan_topology_does_not_restore_a_serial_board_onto_a_live_location_claim() {
+    let location_only = configured_board("location", None, Some(5), 18110);
+    let remembered = configured_board("remembered", Some("serial-9"), Some(5), 18111);
+    let mut config = Config::default();
+    config.hardware.boards = vec![location_only.clone()];
+    config.hardware.remembered_boards = vec![remembered.clone()];
+    let topology = plan_topology(
+        config,
+        vec![Device {
+            name: "Chia VDF A".into(),
+            location: 5,
+            serial: None,
+        }],
+    )
+    .unwrap();
+    assert_eq!(topology.boards.len(), 1);
+    let live = &topology.boards[0];
+    assert_eq!(live.id, location_only.id);
+    assert_eq!(live.client_port, 18110);
+    assert_eq!(live.device_location, Some(5));
+    assert_eq!(live.serial, None);
+    assert!(
+        topology
+            .boards
+            .iter()
+            .all(|board| board.id != remembered.id)
+    );
+    let kept = topology
+        .remembered_boards
+        .iter()
+        .find(|board| board.id == remembered.id)
+        .expect("the stale serial board stays remembered");
+    assert_eq!(kept.client_port, 18111);
+    assert_eq!(kept.device_location, Some(5));
+}
+
+#[test]
+fn plan_topology_does_not_restore_a_serial_board_onto_a_new_anonymous_board() {
+    let staying = configured_board("staying", Some("serial-0"), Some(3), 18111);
+    let remembered = configured_board("remembered", Some("serial-1"), Some(1), 18112);
+    let mut config = Config::default();
+    config.hardware.boards = vec![staying.clone()];
+    config.hardware.remembered_boards = vec![remembered.clone()];
+    let topology = plan_topology(
+        config,
+        vec![
+            Device {
+                name: "Chia VDF A".into(),
+                location: 3,
+                serial: Some("serial-0".into()),
+            },
+            Device {
+                name: "Chia VDF A".into(),
+                location: 1,
+                serial: None,
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(topology.boards.len(), 2);
+    let live = |serial: &str| {
+        topology
+            .boards
+            .iter()
+            .find(|board| board.serial.as_deref() == Some(serial))
+    };
+    let anchored = live("serial-0").expect("the staying board is live");
+    assert_eq!(anchored.id, staying.id);
+    assert_eq!(anchored.client_port, 18111);
+    assert_eq!(anchored.device_location, Some(3));
+    let anonymous = topology
+        .boards
+        .iter()
+        .find(|board| board.serial.is_none())
+        .expect("the new anonymous board is live");
+    assert_eq!(anonymous.id, "usb-1");
+    assert_eq!(anonymous.client_port, 18110);
+    assert_eq!(anonymous.device_location, Some(1));
+    assert!(
+        topology
+            .boards
+            .iter()
+            .all(|board| board.id != remembered.id)
+    );
+    let kept = topology
+        .remembered_boards
+        .iter()
+        .find(|board| board.id == remembered.id)
+        .expect("the stale serial board stays remembered");
+    assert_eq!(kept.client_port, 18112);
+    assert_eq!(kept.device_location, Some(1));
 }
 
 #[test]
@@ -543,6 +757,7 @@ fn a_replacement_at_the_old_location_never_overwrites_the_remembered_board() {
 
 #[derive(serde::Deserialize)]
 struct IdentityVectors {
+    names: Vec<String>,
     vectors: Vec<IdentityVector>,
 }
 #[derive(serde::Deserialize)]
@@ -625,9 +840,17 @@ fn shared_board_identity_vectors_match_the_service_plan() {
         "../../../../tests/board-identity-vectors.json"
     ))
     .unwrap();
-    assert!(
-        vectors.vectors.len() >= 12,
-        "shared board identity vectors are missing"
+    let mut actual_names: Vec<_> = vectors
+        .vectors
+        .iter()
+        .map(|vector| vector.name.as_str())
+        .collect();
+    actual_names.sort_unstable();
+    let mut expected_names: Vec<_> = vectors.names.iter().map(String::as_str).collect();
+    expected_names.sort_unstable();
+    assert_eq!(
+        actual_names, expected_names,
+        "shared board identity vector names do not match the declared coverage list"
     );
     for vector in vectors.vectors {
         let mut config = Config::default();
@@ -671,5 +894,54 @@ fn shared_board_identity_vectors_match_the_service_plan() {
             &vector.expected_remembered_boards,
             &vector.name,
         );
+    }
+}
+
+#[test]
+fn shared_board_identity_vectors_survive_the_restore_plan() {
+    let vectors: IdentityVectors = serde_json::from_str(include_str!(
+        "../../../../tests/board-identity-vectors.json"
+    ))
+    .unwrap();
+    for vector in vectors.vectors {
+        let mut config = Config::default();
+        config.hardware.boards = vector
+            .boards
+            .iter()
+            .enumerate()
+            .map(|(index, board)| vector_board(board, index))
+            .collect();
+        config.hardware.remembered_boards = vector
+            .remembered_boards
+            .iter()
+            .enumerate()
+            .map(|(index, board)| vector_board(board, index))
+            .collect();
+        let devices = vector
+            .devices
+            .iter()
+            .map(|device| Device {
+                name: device.name.clone().unwrap_or_else(|| "ASIC".into()),
+                location: device.location,
+                serial: device.serial.clone(),
+            })
+            .collect();
+        let topology = plan_topology(config, devices)
+            .unwrap_or_else(|error| panic!("{}: {error:#}", vector.name));
+        for (index, a) in topology.boards.iter().enumerate() {
+            for b in &topology.boards[index + 1..] {
+                assert!(
+                    !a.conflicts_with(b),
+                    "{}: live boards {} and {} contend",
+                    vector.name,
+                    a.id,
+                    b.id
+                );
+            }
+        }
+        let config = topology.apply(Config::default());
+        config
+            .validate()
+            .unwrap_or_else(|error| panic!("{}: {error}", vector.name));
     }
 }

@@ -330,6 +330,16 @@ impl BoardConfig {
             ProfileMode::Manual => "Manual",
         }
     }
+
+    /// Whether two boards could resolve to the same USB device. A board with a
+    /// serial claims by serial; a board without one claims its location.
+    pub fn conflicts_with(&self, other: &BoardConfig) -> bool {
+        let by_serial = self.serial.is_some() && self.serial == other.serial;
+        let by_location = (self.serial.is_none() || other.serial.is_none())
+            && self.device_location.is_some()
+            && self.device_location == other.device_location;
+        by_serial || by_location
+    }
 }
 fn default_temperature_limit() -> f64 {
     55.0
@@ -420,7 +430,6 @@ impl Config {
         }
         let mut ids = HashSet::new();
         let mut ports = self.service.reserved_ports();
-        let mut locations = HashSet::new();
         let mut serials = HashSet::new();
         for b in &self.hardware.boards {
             if let Some(serial) = &b.serial
@@ -458,9 +467,21 @@ impl Config {
                 ));
             }
             if let Some(location) = b.device_location
-                && (location == 0 || !locations.insert(location))
+                && location == 0
             {
-                return Err("Explicit device locations must be nonzero and unique; location zero is ambiguous".into());
+                return Err(
+                    "Explicit device locations must be nonzero; location zero is ambiguous".into(),
+                );
+            }
+        }
+        for (index, board) in self.hardware.boards.iter().enumerate() {
+            if self.hardware.boards[index + 1..]
+                .iter()
+                .any(|other| board.conflicts_with(other))
+            {
+                return Err(
+                    "A board without a serial needs a USB location no other board uses".into(),
+                );
             }
         }
         if let Some(mapping) = &self.hardware.chain_assignments {
@@ -739,6 +760,58 @@ mod tests {
         c.hardware.boards[1].client_port = 18111;
         c.hardware.boards[0].device_location = Some(0);
         assert!(c.validate().is_err());
+    }
+    #[test]
+    fn location_claims_only_allow_reuse_between_serial_boards() {
+        let location = 12305;
+
+        let mut c = Config::default();
+        c.hardware.boards = vec![board("a", 18110), board("b", 18111)];
+        c.hardware.boards[0].device_location = Some(location);
+        c.hardware.boards[1].device_location = Some(location);
+        assert!(c.validate().is_err());
+
+        let mut c = Config::default();
+        c.hardware.boards = vec![board("a", 18110), board("b", 18111)];
+        c.hardware.boards[0].device_location = Some(location);
+        c.hardware.boards[1].device_location = Some(location);
+        c.hardware.boards[1].serial = Some("serial-b".into());
+        assert!(c.validate().is_err());
+
+        let mut c = Config::default();
+        c.hardware.boards = vec![board("a", 18110), board("b", 18111)];
+        c.hardware.boards[0].device_location = Some(location);
+        c.hardware.boards[0].serial = Some("serial-a".into());
+        c.hardware.boards[1].device_location = Some(location);
+        assert!(c.validate().is_err());
+
+        let mut c = Config::default();
+        c.hardware.boards = vec![board("a", 18110), board("b", 18111)];
+        c.hardware.boards[0].device_location = Some(location);
+        c.hardware.boards[0].serial = Some("serial-a".into());
+        c.hardware.boards[1].device_location = Some(location);
+        c.hardware.boards[1].serial = Some("serial-b".into());
+        assert!(c.validate().is_ok());
+    }
+    #[test]
+    fn location_conflicts_are_checked_between_non_adjacent_boards() {
+        let mut c = Config::default();
+        c.hardware.boards = vec![board("a", 18110), board("b", 18111), board("c", 18112)];
+        c.hardware.boards[0].device_location = Some(12305);
+        c.hardware.boards[1].device_location = Some(12306);
+        c.hardware.boards[2].device_location = Some(12305);
+        assert_eq!(
+            c.validate().unwrap_err(),
+            "A board without a serial needs a USB location no other board uses"
+        );
+    }
+    #[test]
+    fn boards_without_serials_or_locations_do_not_conflict() {
+        let mut c = Config::default();
+        c.hardware.boards = vec![board("a", 18110), board("b", 18111)];
+        assert!(!c.hardware.boards[0].conflicts_with(&c.hardware.boards[1]));
+        assert!(!c.hardware.boards[1].conflicts_with(&c.hardware.boards[0]));
+        assert!(c.validate().is_ok());
     }
     #[test]
     fn rejects_public_status_and_partial_credentials() {

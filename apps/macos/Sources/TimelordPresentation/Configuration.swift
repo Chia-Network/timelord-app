@@ -306,8 +306,12 @@ public enum BoardTopology {
         default: return [1,1,1]
         }
     }
+    public static func matches(_ board:ConfiguredBoard,_ device:DiscoveredDevice)->Bool {
+        if let serial=board.serial { return serial==device.serial }
+        return board.deviceLocation==device.location
+    }
     public static func matching(_ device:DiscoveredDevice,in boards:[ConfiguredBoard])->ConfiguredBoard? {
-        boards.first { board in if let serial=board.serial { return serial==device.serial };return board.deviceLocation==device.location }
+        boards.first { matches($0, device) }
     }
 }
 
@@ -361,6 +365,8 @@ public enum BoardDiscovery {
         }
         return result
     }
+    /// Keep every configured board present in the device list, wherever it
+    /// appears. Only boards added for newly discovered devices stop at three.
     public static func reconcile(_ devices:[DiscoveredDevice], hardware:HardwareConfiguration, service:ServiceConfiguration) -> HardwareConfiguration {
         var result=hardware
         let reservedPorts=Set([service.statusListen,service.observabilityListen,service.supervisorObservabilityListen].compactMap { address in
@@ -383,19 +389,40 @@ public enum BoardDiscovery {
         }
         let candidates=hardware.boards+remembered
         var usedIDs=Set(candidates.map(\.id))
-        // This considers only the first three devices; the service keeps every
-        // matched configured board and caps only newly discovered boards at three.
-        let liveIDs=Set(devices.prefix(3).compactMap { BoardTopology.matching($0,in:hardware.boards)?.id })
-        var selected:[ConfiguredBoard]=[]
-        for device in devices.prefix(3) {
+        // Keep every configured board that matches a device, wherever it appears
+        // in the list. Only boards added for newly discovered devices stop at three.
+        // Each device is claimed by at most one configured board: a serial match
+        // wins over a location-only match, and the losing board stays remembered.
+        var claimedDevices=Set<Int>()
+        var matchedDevices=[Int:Int]()
+        for serialMatch in [true,false] {
+            for (boardIndex,board) in hardware.boards.enumerated() {
+                guard (board.serial != nil)==serialMatch else { continue }
+                guard let deviceIndex=devices.indices.first(where:{ index in
+                    !claimedDevices.contains(index) && BoardTopology.matches(board,devices[index])
+                }) else { continue }
+                claimedDevices.insert(deviceIndex)
+                matchedDevices[boardIndex]=deviceIndex
+            }
+        }
+        var selected=hardware.boards.enumerated().compactMap { boardIndex,board -> ConfiguredBoard? in
+            guard let deviceIndex=matchedDevices[boardIndex] else { return nil }
+            let device=devices[deviceIndex]
+            var updated=board
+            updated.deviceLocation=device.location
+            if let serial=device.serial { updated.serial=serial }
+            return updated
+        }
+        for device in devices {
+            if selected.contains(where:{$0.deviceLocation==device.location}) { continue }
+            if selected.count==3 { break }
             let port=(18110...65535).first { p in !reservedPorts.contains(p) && !selected.contains {$0.clientPort==p} }!
-            let liveMatch=BoardTopology.matching(device,in:hardware.boards)
-            let match=liveMatch ?? remembered.first(where:{ board in
+            let match=remembered.first(where:{ board in
                 guard let serial=board.serial else { return false }
                 return serial==device.serial
             })
             if var board=match {
-                if liveMatch==nil && (liveIDs.contains(board.id) || selected.contains {$0.id==board.id}) {
+                if selected.contains {$0.id==board.id} {
                     board.id=freeServiceBoardID(location:device.location,usedIDs:usedIDs)
                 }
                 board.deviceLocation=device.location;board.serial=device.serial ?? board.serial

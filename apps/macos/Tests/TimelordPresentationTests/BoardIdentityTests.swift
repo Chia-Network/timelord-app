@@ -4,6 +4,7 @@ import XCTest
 
 final class BoardIdentityTests: XCTestCase {
     private struct File: Decodable {
+        let names: [String]
         let vectors: [Vector]
     }
     private struct Vector: Decodable {
@@ -37,10 +38,10 @@ final class BoardIdentityTests: XCTestCase {
         }
         return URL(fileURLWithPath: "/nonexistent/\(relative)")
     }
-    private func vectors() throws -> [Vector] {
+    private func vectors() throws -> File {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try decoder.decode(File.self, from: Data(contentsOf: vectorURL())).vectors
+        return try decoder.decode(File.self, from: Data(contentsOf: vectorURL()))
     }
     private func configured(_ board: Board, index: Int) -> ConfiguredBoard {
         var result = ConfiguredBoard(
@@ -85,9 +86,11 @@ final class BoardIdentityTests: XCTestCase {
     }
 
     func testSharedBoardIdentityVectorsMatchReconcile() throws {
-        let vectors = try vectors()
-        XCTAssertGreaterThanOrEqual(vectors.count, 12, "shared board identity vectors are missing")
-        for vector in vectors {
+        let file = try vectors()
+        XCTAssertEqual(
+            file.vectors.map(\.name).sorted(), file.names.sorted(),
+            "shared board identity vector names do not match the declared coverage list")
+        for vector in file.vectors {
             var hardware = HardwareConfiguration()
             hardware.boards = vector.boards.enumerated().map { configured($0.element, index: $0.offset) }
             hardware.rememberedBoards = vector.rememberedBoards.enumerated().map {

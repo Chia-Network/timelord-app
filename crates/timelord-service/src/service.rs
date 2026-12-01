@@ -440,7 +440,7 @@ pub(crate) async fn serve(
                 0,
                 timelord_supervisor::progress::Stage::Discovery,
             );
-            let config = hardware::continuous::known_configuration(config);
+            let config = inventory::known_configuration(config);
             let native = hardware::prepare(&config).await?;
             (config, native)
         };
@@ -648,7 +648,7 @@ async fn node_reload(
     // A legacy app-launch preference with no runtime effect (README); the app
     // also treats it as node-only, so it must not force a board restart.
     saved.service.start_automatically = run.shared.config.service.start_automatically;
-    let candidate = hardware::continuous::known_configuration(saved);
+    let candidate = inventory::known_configuration(saved);
     let running = &run.shared.config;
     // USB locations are resolved at runtime and remembered boards are a
     // registry, not operator edits. Every other board setting must match.

@@ -288,7 +288,7 @@ async fn reload_node_accepts_a_node_edit_with_a_remembered_board() {
     crate::set_default_automatic_state(&mut running, &path).unwrap();
     let (node_requests, _node_reloads) = tokio::sync::mpsc::channel(1);
     let mut run = start_run(
-        hardware::continuous::known_configuration(running),
+        inventory::known_configuration(running),
         None,
         dir.join("history.json"),
         Arc::new(safety::Store::open(&path).unwrap()),

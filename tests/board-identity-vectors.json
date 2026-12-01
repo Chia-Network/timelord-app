@@ -1,4 +1,20 @@
 {
+  "names": [
+    "a board moves to a new port and keeps its identifier",
+    "a move plus a new board at the old port gets a free identifier",
+    "two boards swap ports and keep their identifiers",
+    "two boards with no serial stay distinct by location",
+    "a remembered board and a new board at the same port stay distinct",
+    "a restored remembered board gets a free identifier beside its old live owner",
+    "a remembered board with no serial is not restored by location",
+    "a remembered serial board replugged at a new port keeps its identifier",
+    "a reordered device list still follows serials",
+    "a remembered board listed before its live owner still gets a free identifier",
+    "two remembered boards with the same identifier get distinct identifiers",
+    "an absent configured owner does not occupy a restored remembered identifier",
+    "a configured board past the first three devices is still kept",
+    "a serial-pinned board moving onto a location-only board claims the device"
+  ],
   "vectors": [
     {
       "name": "a board moves to a new port and keeps its identifier",
@@ -55,8 +71,8 @@
       ],
       "remembered_boards": [],
       "devices": [
-        {"name": "ASIC", "location": 4113},
-        {"name": "ASIC", "location": 4114}
+        {"name": "ASIC", "location": 4114},
+        {"name": "ASIC", "location": 4113}
       ],
       "expected_boards": [
         {"id": "usb-4113", "device_location": 4113},
@@ -196,6 +212,44 @@
       ],
       "expected_remembered_boards": [
         {"id": "usb-4", "serial": "serial-1", "device_location": 4}
+      ]
+    },
+    {
+      "name": "a configured board past the first three devices is still kept",
+      "boards": [
+        {"id": "usb-1", "name": "ASIC 1", "client_port": 18110, "device_location": 1, "serial": "serial-0"},
+        {"id": "usb-2", "name": "ASIC 2", "client_port": 18111, "device_location": 2, "serial": "serial-1"},
+        {"id": "usb-3", "name": "ASIC 3", "client_port": 18112, "device_location": 3, "serial": "serial-2"}
+      ],
+      "remembered_boards": [],
+      "devices": [
+        {"name": "ASIC", "location": 10, "serial": "serial-3"},
+        {"name": "ASIC", "location": 1, "serial": "serial-0"},
+        {"name": "ASIC", "location": 2, "serial": "serial-1"},
+        {"name": "ASIC", "location": 4, "serial": "serial-2"}
+      ],
+      "expected_boards": [
+        {"id": "usb-1", "serial": "serial-0", "device_location": 1},
+        {"id": "usb-2", "serial": "serial-1", "device_location": 2},
+        {"id": "usb-3", "serial": "serial-2", "device_location": 4}
+      ],
+      "expected_remembered_boards": []
+    },
+    {
+      "name": "a serial-pinned board moving onto a location-only board claims the device",
+      "boards": [
+        {"id": "usb-1", "name": "ASIC 1", "client_port": 18110, "device_location": 1},
+        {"id": "usb-2", "name": "ASIC 2", "client_port": 18111, "device_location": 2, "serial": "serial-2"}
+      ],
+      "remembered_boards": [],
+      "devices": [
+        {"name": "ASIC", "location": 1, "serial": "serial-2"}
+      ],
+      "expected_boards": [
+        {"id": "usb-2", "serial": "serial-2", "device_location": 1}
+      ],
+      "expected_remembered_boards": [
+        {"id": "usb-1", "device_location": 1}
       ]
     }
   ]
