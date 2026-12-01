@@ -23,6 +23,8 @@ mod safety;
 mod service;
 mod status_api;
 #[cfg(test)]
+mod test_dirs;
+#[cfg(test)]
 mod test_pki;
 #[cfg(test)]
 mod test_scripts;

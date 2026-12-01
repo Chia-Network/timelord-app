@@ -311,15 +311,13 @@ mod tests {
     use super::*;
     use timelord_core::Chain;
 
-    fn fixture() -> (PathBuf, Store) {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let directory =
-            std::env::temp_dir().join(format!("timelord-history-{}-{unique}", std::process::id()));
-        fs::create_dir(&directory).unwrap();
-        let store = Store::new(directory.join("config.history.json"), &Config::default()).unwrap();
+    fn fixture() -> (crate::test_dirs::TempDir, Store) {
+        let directory = crate::test_dirs::TempDir::new("timelord-history");
+        let store = Store::new(
+            directory.path().join("config.history.json"),
+            &Config::default(),
+        )
+        .unwrap();
         (directory, store)
     }
 
@@ -403,7 +401,7 @@ mod tests {
     }
     #[test]
     fn restart_restores_records_and_gaps_without_restoring_live_health_or_counts() {
-        let (directory, store) = fixture();
+        let (_directory, store) = fixture();
         let mut first = RuntimeState::default();
         first.observations = vec![proof(1, 1002, 1_000_000.), proof(2, 1045, 400_000.)].into();
         first.estimated_observations = vec![proof(3, 1045, 425_000.)].into();
@@ -451,12 +449,11 @@ mod tests {
         assert_eq!(saved.capture_intervals.len(), 2);
         assert_eq!(saved.capture_intervals[0].end_unix, 1050);
         assert_eq!(saved.capture_intervals[1].start_unix, 1100);
-        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
     fn expired_invalid_and_future_observations_are_not_reloaded() {
-        let (directory, store) = fixture();
+        let (_directory, store) = fixture();
         let mut state = RuntimeState::default();
         state.observations = vec![
             proof(1, 100, 1.),
@@ -477,12 +474,11 @@ mod tests {
         assert_eq!(saved.observations[0].id, 2);
         assert!(saved.events.is_empty());
         assert_eq!(saved.capture_intervals[0].start_unix, 100_000 - DAY);
-        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
     fn node_or_network_change_does_not_misattribute_old_history() {
-        let (directory, store) = fixture();
+        let (_directory, store) = fixture();
         let mut first = RuntimeState::default();
         first.observations.push(proof(1, 1002, 900_000.));
         store
@@ -501,7 +497,6 @@ mod tests {
             .restore(&mut state, 1100)
             .unwrap();
         assert!(state.archive.is_none());
-        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -536,7 +531,7 @@ mod tests {
 
     #[test]
     fn failed_write_and_corrupt_read_preserve_the_existing_file() {
-        let (directory, store) = fixture();
+        let (_directory, store) = fixture();
         let saved = store
             .capture(&RuntimeState::default(), 1000, 1050)
             .pruned(1050);
@@ -559,6 +554,5 @@ mod tests {
                 0o600
             );
         }
-        fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -2,13 +2,17 @@
 //! Exercise the actual helper executable and public status contract without USB.
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "../src/test_dirs.rs"]
+mod test_dirs;
+use test_dirs::TempDir;
+
 struct Fixture {
     child: Child,
-    directory: PathBuf,
+    _directory: TempDir,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -16,7 +20,6 @@ impl Drop for Fixture {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
-        let _ = std::fs::remove_dir_all(&self.directory);
     }
 }
 
@@ -63,14 +66,8 @@ fn helper_reports_real_socket_state_without_claiming_productivity() {
     let board_reservation = TcpListener::bind("127.0.0.1:0").unwrap();
     let status_port = status_reservation.local_addr().unwrap().port();
     let board_port = board_reservation.local_addr().unwrap().port();
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let directory =
-        std::env::temp_dir().join(format!("timelord-mac-test-{}-{unique}", std::process::id()));
-    std::fs::create_dir(&directory).unwrap();
-    let config = directory.join("config.toml");
+    let directory = TempDir::new("timelord-mac-test");
+    let config = directory.path().join("config.toml");
     std::fs::write(&config,format!("schema_version=1\n[service]\nstatus_listen=\"127.0.0.1:{status_port}\"\n[[hardware.boards]]\nid=\"fixture\"\nname=\"Fixture\"\nclient_port={board_port}\nprofile=\"manual\"\n")).unwrap();
     drop(status_reservation);
     drop(board_reservation);
@@ -80,7 +77,10 @@ fn helper_reports_real_socket_state_without_claiming_productivity() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    let mut fixture = Fixture { child, directory };
+    let mut fixture = Fixture {
+        child,
+        _directory: directory,
+    };
     let before = wait_for(status_port, 0);
     assert_eq!(before["api_version"], 2);
     assert_eq!(before["production_enabled"], false);
@@ -257,16 +257,8 @@ fn observed_fixture() -> (Fixture, u16, u16) {
     let observe = TcpListener::bind("127.0.0.1:0").unwrap();
     let status_port = status.local_addr().unwrap().port();
     let observe_port = observe.local_addr().unwrap().port();
-    let directory = std::env::temp_dir().join(format!(
-        "observability-http-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&directory).unwrap();
-    let config = directory.join("config.toml");
+    let directory = TempDir::new("observability-http");
+    let config = directory.path().join("config.toml");
     std::fs::write(&config,format!("[service]\nstatus_listen='127.0.0.1:{status_port}'\nobservability_listen='127.0.0.1:{observe_port}'\n")).unwrap();
     drop(status);
     drop(observe);
@@ -277,7 +269,10 @@ fn observed_fixture() -> (Fixture, u16, u16) {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let fixture = Fixture { child, directory };
+    let fixture = Fixture {
+        child,
+        _directory: directory,
+    };
     wait_for(status_port, 0);
     (fixture, status_port, observe_port)
 }
@@ -350,19 +345,11 @@ fn occupied_observability_port_fails_startup_with_a_clear_error() {
 #[test]
 fn supervised_worker_exits_when_its_supervisor_lifetime_pipe_closes() {
     use std::os::unix::process::CommandExt;
-    let directory = PathBuf::from(format!(
-        "/tmp/tl-parent-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&directory).unwrap();
+    let directory = TempDir::under(Path::new("/tmp"), "tl-parent");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
-    let config = directory.join("config.toml");
+    let config = directory.path().join("config.toml");
     std::fs::write(
         &config,
         format!("[service]\nstatus_listen='127.0.0.1:{port}'\n"),
@@ -378,7 +365,10 @@ fn supervised_worker_exits_when_its_supervisor_lifetime_pipe_closes() {
         .spawn()
         .unwrap();
     let lifetime = child.stdin.take().unwrap();
-    let mut fixture = Fixture { child, directory };
+    let mut fixture = Fixture {
+        child,
+        _directory: directory,
+    };
     let deadline = Instant::now() + Duration::from_secs(5);
     while status(port).is_none() {
         assert!(Instant::now() < deadline);
@@ -404,15 +394,9 @@ fn supervised_worker_exits_when_its_supervisor_lifetime_pipe_closes() {
 fn supervised_startup_reports_discovery_before_a_slow_driver_returns() {
     use std::os::unix::net::UnixDatagram;
     use timelord_supervisor::progress::{Snapshot, Stage};
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let directory = PathBuf::from("/private/tmp")
-        .join(format!("tl-startup-probe-{}-{unique}", std::process::id()));
-    std::fs::create_dir(&directory).unwrap();
-    let source = directory.join("fake-driver.c");
-    let driver = directory.join("fake-driver.dylib");
+    let directory = TempDir::under(Path::new("/private/tmp"), "tl-startup-probe");
+    let source = directory.path().join("fake-driver.c");
+    let driver = directory.path().join("fake-driver.dylib");
     // Only these fake enumeration exports are loaded; no USB device is opened.
     std::fs::write(&source, "#include <stdint.h>\n#include <unistd.h>\nuint32_t FT_CreateDeviceInfoList(uint32_t *n) { sleep(30); *n=0; return 0; }\nuint32_t FT_GetDeviceInfoList(void *nodes, uint32_t *n) { return 0; }\n").unwrap();
     assert!(
@@ -431,9 +415,9 @@ fn supervised_startup_reports_discovery_before_a_slow_driver_returns() {
     config.hardware.client_binary = Some("/usr/bin/true".into());
     config.hardware.driver_library = Some(driver);
     config.validate().unwrap();
-    let path = directory.join("config.toml");
+    let path = directory.path().join("config.toml");
     std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
-    let progress_path = directory.join("progress.sock");
+    let progress_path = directory.path().join("progress.sock");
     let progress = UnixDatagram::bind(&progress_path).unwrap();
     progress
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -448,7 +432,10 @@ fn supervised_startup_reports_discovery_before_a_slow_driver_returns() {
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
-    let mut fixture = Fixture { child, directory };
+    let mut fixture = Fixture {
+        child,
+        _directory: directory,
+    };
     let mut sequence = None;
     let deadline = Instant::now() + Duration::from_secs(6);
     let mut bytes = [0u8; 8192];

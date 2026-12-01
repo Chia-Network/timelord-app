@@ -1,28 +1,14 @@
 use super::*;
 
-struct Fixture(std::path::PathBuf);
+struct Fixture(crate::test_dirs::TempDir);
 impl Fixture {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "usb-probe-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        Self(crate::test_dirs::TempDir::new("usb-probe"))
     }
     fn helper(&self, name: &str, body: &str) -> std::path::PathBuf {
-        let path = self.0.join(name);
+        let path = self.0.path().join(name);
         crate::test_scripts::write_executable_script(&path, &format!("#!/bin/sh\n{body}\n"));
         path
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -53,7 +39,7 @@ printf '%s' '[{"name":"Chia VDF A","location":4113,"serial":"test"}]'"#,
 async fn repeated_timeouts_kill_and_reap_the_driver_process() {
     let fixture = Fixture::new();
     for i in 0..3 {
-        let pidfile = fixture.0.join(format!("pid-{i}"));
+        let pidfile = fixture.0.path().join(format!("pid-{i}"));
         let helper = fixture.helper(
             &format!("hang-{i}"),
             &format!("echo $$ > '{}'; exec /bin/sleep 30", pidfile.display()),
