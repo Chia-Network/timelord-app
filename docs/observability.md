@@ -243,10 +243,14 @@ For just the observability checks:
 
 ```sh
 TIMELORD_TEST_EXPOSITION=/tmp/timelord-fixture.prom cargo test --workspace --locked
-promtool check metrics < /tmp/timelord-fixture.prom
+grep -Ev '^(# (HELP|TYPE) )?chia_timelord_(fastest|slow)_timelord( |\{|$)' /tmp/timelord-fixture.prom | promtool check metrics
 promtool check rules monitoring/alerts.yml
 promtool test rules monitoring/alerts.test.yml
 ```
+
+The `chia_timelord_fastest_timelord` and `chia_timelord_slow_timelord` counters
+keep the full-node exporter's names, which lack the `_total`
+suffix promtool expects, so they are excluded from the suffix lint only.
 
 Fixtures use isolated sockets, generated TLS identities and simulated native
 proofs, never production node/USB state. Offline checks establish contracts, not

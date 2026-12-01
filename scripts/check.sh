@@ -11,7 +11,9 @@ mkdir -p build
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 TIMELORD_TEST_EXPOSITION="$PROJECT_ROOT/build/observability.prom" cargo test --workspace --locked
-promtool check metrics < build/observability.prom
+# Keep the full-node exporter's names for these two counters, which lack
+# the _total suffix promtool expects; everything else is still linted.
+grep -Ev '^(# (HELP|TYPE) )?chia_timelord_(fastest|slow)_timelord( |\{|$)' build/observability.prom | promtool check metrics
 promtool check rules monitoring/alerts.yml
 promtool test rules monitoring/alerts.test.yml
 if [[ "$(uname -s)" == Darwin ]]; then
