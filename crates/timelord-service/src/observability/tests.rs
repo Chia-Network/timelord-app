@@ -481,7 +481,7 @@ fn serial_identity_survives_owner_change_and_obsolete_gauges_disappear() {
 fn process_totals_and_label_less_metrics_keep_their_exposition() {
     type Recorder = fn(&Metrics);
     let (shared, metrics, _) = fixture();
-    let label_less: [(&str, Recorder, f64); 3] = [
+    let label_less: [(&str, Recorder, f64); 5] = [
         ("chia_timelord_chain_moves_total", |m| m.chains_moved(2), 2.),
         (
             "chia_timelord_topology_changes_total",
@@ -494,6 +494,16 @@ fn process_totals_and_label_less_metrics_keep_their_exposition() {
                 m.connected();
                 m.connected();
             },
+            1.,
+        ),
+        (
+            "chia_timelord_fastest_timelord",
+            |m| m.peak_standing(PeakStanding::Fastest),
+            1.,
+        ),
+        (
+            "chia_timelord_slow_timelord",
+            |m| m.peak_standing(PeakStanding::Slow),
             1.,
         ),
     ];
@@ -591,9 +601,11 @@ fn process_totals_and_label_less_metrics_keep_their_exposition() {
     for name in [
         "chia_timelord_asic_recoveries_total",
         "chia_timelord_chain_moves_total",
+        "chia_timelord_fastest_timelord",
         "chia_timelord_last_node_message_timestamp_seconds",
         "chia_timelord_last_peak_received_timestamp_seconds",
         "chia_timelord_node_reconnects_total",
+        "chia_timelord_slow_timelord",
         "chia_timelord_submissions_total",
         "chia_timelord_topology_changes_total",
     ] {

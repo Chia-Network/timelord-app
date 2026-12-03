@@ -9,8 +9,8 @@ mod snapshot;
 pub use activity::Activity;
 use domain::index;
 pub use domain::{
-    OperatingPointReason, PeakResult, ProofStage, RestartReason, SessionReason, SubmissionKind,
-    UnfinishedOutcome, UnfinishedSource, board, chain, proof_lane, restart_reason,
+    OperatingPointReason, PeakResult, PeakStanding, ProofStage, RestartReason, SessionReason,
+    SubmissionKind, UnfinishedOutcome, UnfinishedSource, board, chain, proof_lane, restart_reason,
 };
 pub use http::{HttpState, routes};
 pub use metrics::Metrics;

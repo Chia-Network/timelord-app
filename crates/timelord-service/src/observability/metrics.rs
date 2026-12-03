@@ -1,8 +1,8 @@
 //! Process-owned metric handles and Prometheus encoding.
 use super::snapshot::Gauge;
 use super::{
-    OperatingPointReason, PeakResult, ProofStage, RestartReason, SessionReason, SubmissionKind,
-    UnfinishedOutcome, UnfinishedSource, board, chain, index, snapshot,
+    OperatingPointReason, PeakResult, PeakStanding, ProofStage, RestartReason, SessionReason,
+    SubmissionKind, UnfinishedOutcome, UnfinishedSource, board, chain, index, snapshot,
 };
 use crate::Shared;
 use crate::safety::JournalReset;
@@ -47,6 +47,8 @@ pub struct Metrics {
     thermal_stops_total: IntCounterVec,
     node_reconnects_total: IntCounter,
     peak_updates_total: IntCounterVec,
+    fastest_timelord: IntCounter,
+    slow_timelord: IntCounter,
     work_cancelled_total: IntCounterVec,
     vdf_sessions_started_total: IntCounterVec,
     operating_point_changes_total: IntCounterVec,
@@ -196,6 +198,17 @@ impl Metrics {
                 "peak_updates_total",
                 "Scheduler accepted, ignored or rejected peak updates",
                 &["result"],
+            )?,
+            fastest_timelord: registered(
+                &registry,
+                IntCounter::new(
+                    "fastest_timelord",
+                    "Node peaks this timelord did not switch to: duplicate, lighter or already infused",
+                )?,
+            )?,
+            slow_timelord: registered(
+                &registry,
+                IntCounter::new("slow_timelord", "Node peaks this timelord had to switch to")?,
             )?,
             work_cancelled_total: counter_vec(
                 &registry,
@@ -355,6 +368,14 @@ impl Metrics {
                 self.node_reconnects_total.get()
             }
             "peak_updates_total" => self.peak_updates_total.with_label_values(labels).get(),
+            "fastest_timelord" => {
+                assert!(labels.is_empty());
+                self.fastest_timelord.get()
+            }
+            "slow_timelord" => {
+                assert!(labels.is_empty());
+                self.slow_timelord.get()
+            }
             "work_cancelled_total" => self.work_cancelled_total.with_label_values(labels).get(),
             "vdf_sessions_started_total" => self
                 .vdf_sessions_started_total
@@ -429,6 +450,12 @@ impl Metrics {
         self.peak_updates_total
             .with_label_values(&[result.label()])
             .inc();
+    }
+    pub fn peak_standing(&self, standing: PeakStanding) {
+        match standing {
+            PeakStanding::Fastest => self.fastest_timelord.inc(),
+            PeakStanding::Slow => self.slow_timelord.inc(),
+        }
     }
     pub fn session_started(&self, c: Chain, reason: SessionReason) {
         self.vdf_sessions_started_total

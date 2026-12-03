@@ -2,9 +2,12 @@
 use crate::{
     Shared,
     asic::{AsicBackend, ProofTiming},
-    observability::{PeakResult, ProofStage, SubmissionKind, UnfinishedOutcome, UnfinishedSource},
+    observability::{
+        PeakResult, PeakStanding, ProofStage, SubmissionKind, UnfinishedOutcome, UnfinishedSource,
+    },
 };
 use anyhow::{Context, Result, bail};
+use dg_xch_core::blockchain::sized_bytes::Bytes32;
 use dg_xch_core::protocols::{ChiaMessage, NodeType, ProtocolMessageTypes, shared::Handshake};
 use dg_xch_serialize::{ChiaProtocolVersion, ChiaSerialize};
 use dg_xch_servers::transport::{
@@ -13,6 +16,7 @@ use dg_xch_servers::transport::{
 use dg_xch_timelord::scheduler::{Admission, Output, Scheduler, WorkPlan, WorkResult};
 use futures_util::{SinkExt, StreamExt};
 use std::{
+    collections::VecDeque,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -276,6 +280,23 @@ async fn submit(
     }
     Ok(())
 }
+/// Writes one bundle through `submit` and, only after the write succeeded,
+/// records an infusion's hash so a later peak for that block counts as fastest.
+/// A failed write records nothing.
+async fn submit_recorded(
+    shared: &Shared,
+    kind: SubmissionKind,
+    stage: &timelord_supervisor::progress::Guard,
+    sending: impl std::future::Future<Output = Result<()>>,
+    infusion: Option<Bytes32>,
+    submitted: &mut SubmittedInfusions,
+) -> Result<()> {
+    submit(shared, kind, stage, sending).await?;
+    if let Some(hash) = infusion {
+        submitted.record(hash);
+    }
+    Ok(())
+}
 fn proof_digest(
     proof: &dg_xch_core::blockchain::vdf_proof::VdfProof,
 ) -> Result<dg_xch_core::blockchain::sized_bytes::Bytes32> {
@@ -416,6 +437,77 @@ fn waiting_for_infusion_confirmation(
     }
     Ok(true)
 }
+/// Bound for the submitted-infusion history. Every accepted peak resets the
+/// scheduler's own unconfirmed set, so only a few hashes are ever live.
+const SUBMITTED_INFUSIONS_LIMIT: usize = 64;
+/// Infusion hashes this session wrote to the node, and when the last infusion
+/// was written. Cleared when the session ends.
+#[derive(Default)]
+struct SubmittedInfusions {
+    hashes: VecDeque<Bytes32>,
+    last_written: Option<Instant>,
+}
+impl SubmittedInfusions {
+    fn record(&mut self, hash: Bytes32) {
+        self.last_written = Some(Instant::now());
+        if self.hashes.contains(&hash) {
+            return;
+        }
+        if self.hashes.len() >= SUBMITTED_INFUSIONS_LIMIT {
+            self.hashes.pop_front();
+        }
+        self.hashes.push_back(hash);
+    }
+    fn take(&mut self, hash: &Bytes32) -> bool {
+        if let Some(index) = self.hashes.iter().position(|recorded| recorded == hash) {
+            self.hashes.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+    fn last_written(&self) -> Option<Instant> {
+        self.last_written
+    }
+    fn peak_accepted(&mut self) {
+        self.last_written = None;
+    }
+}
+/// Records the scheduler's peak result and, for accepted or ignored peaks,
+/// its standing: ignored is fastest, accepted is fastest when its infusion was
+/// already submitted and slow otherwise, and rejected has no standing.
+fn observe_peak(
+    result: &Result<bool, std::io::Error>,
+    peak: &dg_xch_core::protocols::timelord::NewPeakTimelord,
+    submitted: &mut SubmittedInfusions,
+    metrics: &crate::observability::Metrics,
+) {
+    let (peak_result, standing) = match result {
+        Ok(true) => {
+            submitted.peak_accepted();
+            (
+                PeakResult::Accepted,
+                Some(match peak.reward_chain_block.get_unfinished().hash() {
+                    Ok(hash) if submitted.take(&hash) => PeakStanding::Fastest,
+                    Ok(_) => PeakStanding::Slow,
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            "Could not hash the peak's unfinished block; counting it as slow"
+                        );
+                        PeakStanding::Slow
+                    }
+                }),
+            )
+        }
+        Ok(false) => (PeakResult::Ignored, Some(PeakStanding::Fastest)),
+        Err(_) => (PeakResult::Rejected, None),
+    };
+    metrics.peak_updated(peak_result);
+    if let Some(standing) = standing {
+        metrics.peak_standing(standing);
+    }
+}
 async fn session(shared: Arc<Shared>, backend: Arc<AsicBackend>) -> Result<()> {
     let metrics = shared
         .metrics()
@@ -459,12 +551,12 @@ async fn session(shared: Arc<Shared>, backend: Arc<AsicBackend>) -> Result<()> {
     let mut heartbeat = tokio::time::interval(Duration::from_secs(30));
     let mut last_message = Instant::now();
     let connected = Instant::now();
-    let mut infusion_submitted_at = None;
+    let mut submitted = SubmittedInfusions::default();
     let mut last_initialized = false;
     loop {
         let awaiting_confirmation = waiting_for_infusion_confirmation(
             scheduler.needs_resync(),
-            infusion_submitted_at,
+            submitted.last_written(),
             Instant::now(),
         )?;
         let next = if awaiting_confirmation {
@@ -536,29 +628,38 @@ async fn session(shared: Arc<Shared>, backend: Arc<AsicBackend>) -> Result<()> {
                     }
                     _ => None,
                 };
-                let kind = match &output {
-                    Output::SignagePoint(_) => SubmissionKind::Signage,
-                    Output::InfusionPoint(_) => SubmissionKind::Infusion,
-                    Output::EndOfSubSlot(_) => SubmissionKind::EndOfSubSlot,
-                };
-                let infusion = matches!(&output, Output::InfusionPoint(_));
-                let message = match output {
+                let (kind, infusion, message) = match output {
                     Output::SignagePoint(value) => {
                         tracing::info!(index=value.index_from_challenge, cc=%value.challenge_chain_sp_vdf.output.hash()?, rc=%value.reward_chain_sp_vdf.output.hash()?, cc_proof=%proof_digest(&value.challenge_chain_sp_proof)?, rc_proof=%proof_digest(&value.reward_chain_sp_proof)?, "Submitting verified signage point");
-                        encode(ProtocolMessageTypes::NewSignagePointVdf, &value, None)?
+                        (
+                            SubmissionKind::Signage,
+                            None,
+                            encode(ProtocolMessageTypes::NewSignagePointVdf, &value, None)?,
+                        )
                     }
                     Output::InfusionPoint(value) => {
                         tracing::info!(unfinished_reward_hash=%value.unfinished_reward_hash, "Submitting verified infusion point");
-                        encode(ProtocolMessageTypes::NewInfusionPointVdf, &value, None)?
+                        (
+                            SubmissionKind::Infusion,
+                            Some(value.unfinished_reward_hash),
+                            encode(ProtocolMessageTypes::NewInfusionPointVdf, &value, None)?,
+                        )
                     }
-                    Output::EndOfSubSlot(value) => {
-                        encode(ProtocolMessageTypes::NewEndOfSubSlotVdf, &value, None)?
-                    }
+                    Output::EndOfSubSlot(value) => (
+                        SubmissionKind::EndOfSubSlot,
+                        None,
+                        encode(ProtocolMessageTypes::NewEndOfSubSlotVdf, &value, None)?,
+                    ),
                 };
-                submit(&shared, kind, &stage, send(&mut socket, message)).await?;
-                if infusion {
-                    infusion_submitted_at = Some(Instant::now());
-                }
+                submit_recorded(
+                    &shared,
+                    kind,
+                    &stage,
+                    send(&mut socket, message),
+                    infusion,
+                    &mut submitted,
+                )
+                .await?;
                 shared
                     .runtime
                     .lock()
@@ -600,11 +701,7 @@ async fn session(shared: Arc<Shared>, backend: Arc<AsicBackend>) -> Result<()> {
                                 let peak: dg_xch_core::protocols::timelord::NewPeakTimelord=decode_exact(message.data.as_slice()).context("Decoding timelord peak")?;
                                 metrics.peak_received();
                                 let result = scheduler.set_peak(peak.clone());
-                                metrics.peak_updated(match &result {
-                                    Ok(true) => PeakResult::Accepted,
-                                    Ok(false) => PeakResult::Ignored,
-                                    Err(_) => PeakResult::Rejected,
-                                });
+                                observe_peak(&result, &peak, &mut submitted, metrics);
                                 let accepted = result?;
                                 record_retry_outcomes(
                                     scheduler.take_retry_outcomes(),
@@ -620,7 +717,6 @@ async fn session(shared: Arc<Shared>, backend: Arc<AsicBackend>) -> Result<()> {
                                         // optional rebalancing.
                                         state.peak_epoch = state.peak_epoch.wrapping_add(1);
                                     }
-                                    infusion_submitted_at = None;
                                     let work=infused_from_peak(&peak,scheduler.generation(),bits,minimum_deficit)?;
                                     prime_infused(&mut primers,backend.clone(),work);
                                 }

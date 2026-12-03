@@ -115,6 +115,12 @@ impl PeakResult {
         }
     }
 }
+/// Whether a peak update was produced faster or slower than the network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeakStanding {
+    Fastest,
+    Slow,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnfinishedOutcome {
     Admitted,
