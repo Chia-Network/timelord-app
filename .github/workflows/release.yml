@@ -80,7 +80,7 @@ jobs:
           ditto -x -k Timelord-macos-arm64.zip ..
       - name: Import Developer ID Application certificate
         id: certificate
-        uses: Apple-Actions/import-codesign-certs@b5b3865c3583aef3edd2f3d0d7196e4212203947 # v7
+        uses: Apple-Actions/import-codesign-certs@59d6133ce6b58f5747683e3ed5393422443389ef # v7
         with:
           p12-file-base64: ${{ secrets.APPLE_DEV_ID_APP }}
           p12-password: ${{ secrets.APPLE_DEV_ID_APP_PASS }}
